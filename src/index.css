@@ -1,0 +1,130 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-family: 'Be Vietnam Pro', 'Inter', system-ui, -apple-system, sans-serif;
+    background-color: #EEF4FB;
+    color: #0F172A;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    min-height: 100vh;
+    background-color: #EEF4FB;
+  }
+
+  .num-cell,
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .num-cell {
+    text-align: right;
+  }
+
+  button,
+  [role="button"] {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
+@layer components {
+  /* Thẻ Bento chuẩn Mẫu số 1: nền trắng tinh, bo góc 20px, đổ bóng nhẹ, không viền đen cứng */
+  .bento-card {
+    @apply bg-white rounded-[20px] shadow-[0_4px_24px_rgba(15,41,74,0.06)] border border-slate-100/80 transition-shadow duration-200;
+  }
+
+  .bento-card-hover {
+    @apply bento-card hover:shadow-[0_8px_30px_rgba(15,41,74,0.10)];
+  }
+
+  /* Giữ alias tương thích với các modal kế thừa */
+  .card-bvnt {
+    @apply bento-card;
+  }
+
+  .btn-navy {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0B1B3B] px-4 py-2 min-h-[40px] text-sm font-semibold text-white hover:bg-[#132954] active:scale-[0.98] transition-all;
+  }
+
+  .btn-blue {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] px-4 py-2 min-h-[40px] text-sm font-semibold text-white hover:brightness-105 active:scale-[0.98] transition-all shadow-sm;
+  }
+
+  .btn-gold {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#E5B44B] px-4 py-2 min-h-[40px] text-sm font-bold text-[#0B1B3B] hover:bg-[#D4A138] active:scale-[0.98] transition-all shadow-sm;
+  }
+
+  .btn-outline {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 min-h-[38px] text-sm font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 active:scale-[0.98] transition-all;
+  }
+
+  .input-bvnt {
+    @apply w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 transition;
+  }
+}
+
+@layer utilities {
+  .table-sticky thead th {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background-color: rgba(248, 250, 252, 0.96);
+    backdrop-filter: blur(6px);
+  }
+}
+
+/* Thanh cuộn tinh tế */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #CBD5E1;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #94A3B8;
+}
+
+/* Chế độ In / Xuất PDF Phiếu dự báo thu nhập */
+@media print {
+  @page {
+    margin: 10mm;
+  }
+  html,
+  body {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #FFFFFF !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .has-active-payslip > *:not(.print-modal-root) {
+    display: none !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-modal-root {
+    position: static !important;
+    inset: auto !important;
+    background: #FFFFFF !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+  .print-modal-card {
+    box-shadow: none !important;
+    border: none !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    border-radius: 0 !important;
+  }
+}
