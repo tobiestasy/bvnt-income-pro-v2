@@ -14,7 +14,7 @@ import { formatMillion, formatVND } from './format';
 /**
  * Kiểm tra xem một Memo có hiệu lực trong kỳ đang xét hay không
  */
-function isMemoActiveForPeriod(memo: MemoProgram, settings: AppSettings): boolean {
+export function isMemoActiveForPeriod(memo: MemoProgram, settings: AppSettings): boolean {
   if (!memo.enabled) return false;
   if (!memo.applicablePeriod) return true;
   const period = `${settings.evalYear}-${String(settings.evalMonth).padStart(2, '0')}`;

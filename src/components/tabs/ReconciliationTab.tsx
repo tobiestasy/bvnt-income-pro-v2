@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Award,
   CheckCircle2,
   Clock,
   Edit3,
@@ -27,6 +28,7 @@ import { formatDateVN, formatMillion, formatVND, getPeriodKey } from '../../util
 import { ContractEditorModal } from '../common/ContractEditorModal';
 import { AnimatedNumber } from '../ui/AnimatedNumber';
 import { BentoCard } from '../ui/BentoCard';
+import { IncomeBreakdownSubTab } from './IncomeBreakdownSubTab';
 
 interface ReconciliationTabProps {
   state: SystemState;
@@ -39,7 +41,7 @@ export const ReconciliationTab: React.FC<ReconciliationTabProps> = ({
 }) => {
   const { updateTvv, updateUm, updateBm, clearImportedHistory, showToast } = useAppStore();
 
-  const [subMode, setSubMode] = useState<'contracts' | 'income'>('contracts');
+  const [subMode, setSubMode] = useState<'contracts' | 'income' | 'breakdown'>('contracts');
   const currentPeriod = getPeriodKey(state.settings.evalYear, state.settings.evalMonth);
 
   const [period, setPeriod] = useState<string>(currentPeriod);
@@ -338,6 +340,18 @@ export const ReconciliationTab: React.FC<ReconciliationTabProps> = ({
                 <ShieldCheck className="h-3.5 w-3.5" />
                 Đối soát Thu nhập &amp; Ký quỹ / Thuế
               </button>
+              <button
+                type="button"
+                onClick={() => setSubMode('breakdown')}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                  subMode === 'breakdown'
+                    ? 'bg-[#E5B44B] text-[#0B1B3B]'
+                    : 'text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <Award className="h-3.5 w-3.5" />
+                Chi tiết Thưởng &amp; Dự báo Thu nhập
+              </button>
             </div>
             <button
               type="button"
@@ -359,7 +373,8 @@ export const ReconciliationTab: React.FC<ReconciliationTabProps> = ({
         </div>
       </BentoCard>
 
-      {/* Bộ lọc đa chiều */}
+      {/* Bộ lọc đa chiều cho 2 sub-tab đối soát */}
+      {subMode !== 'breakdown' && (
       <BentoCard padding="sm">
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1.5 text-xs font-bold text-[#0B1B3B]">
@@ -453,6 +468,10 @@ export const ReconciliationTab: React.FC<ReconciliationTabProps> = ({
           </div>
         </div>
       </BentoCard>
+      )}
+
+      {/* CHẾ ĐỘ 3: CHI TIẾT THƯỞNG & DỰ BÁO THU NHẬP */}
+      {subMode === 'breakdown' && <IncomeBreakdownSubTab state={state} />}
 
       {/* CHẾ ĐỘ 1: SỔ CÁI HỢP ĐỒNG & KHÁCH HÀNG (ẨN PHÍ SP CHÍNH, SP BỔ TRỢ, HH BQ) */}
       {subMode === 'contracts' && (

@@ -1,5 +1,6 @@
 import { SystemEvaluation, SystemState } from '../types/bvnt';
 import { formatMillion, formatMonthYearVN, formatVND } from './format';
+import type { MemberIncomeBreakdown } from './memberIncomeBreakdown';
 
 /**
  * Tạo bản tin tóm tắt Tiếng Việt gọn đẹp cho toàn Ban, sẵn sàng dán trực tiếp vào nhóm Zalo.
@@ -66,6 +67,88 @@ export function buildBanZaloSummaryText(
     lines.push('', `4) TOP CƠ HỘI CẬN MỐC THƯỞNG:`);
     for (const al of evaluation.alerts.slice(0, 5)) {
       lines.push(`• [${al.role}] ${al.memberName}: ${al.message} (${al.potentialRewardText})`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+const ROLE_DISPLAY: Record<MemberIncomeBreakdown['role'], string> = {
+  TVV: 'Tư vấn viên (TVV)',
+  PUM: 'Tiền Trưởng nhóm (PUM/TTN)',
+  UM: 'Trưởng nhóm (UM/TN)',
+  BM: 'Trưởng ban (BM/TB)',
+};
+
+/**
+ * Tạo bản tin tóm tắt thu nhập cá nhân gọn đẹp, sẵn sàng dán gửi Zalo cho từng thành viên.
+ * Đảm bảo mọi con số hữu hạn (không bao giờ xuất hiện NaN/undefined/Infinity).
+ */
+export function buildMemberZaloSummaryText(member: MemberIncomeBreakdown): string {
+  const modeLabel =
+    member.mode === 'forecast' ? 'Dự báo giả lập' : 'Thực tế theo dữ liệu';
+
+  const lines: string[] = [
+    `PHIẾU CHI TIẾT THU NHẬP — ${member.periodLabel.toUpperCase()} (${modeLabel})`,
+    `━━━━━━━━━━━━━━━━━━━━`,
+    `• Thành viên: ${member.name} (${member.agentCode})`,
+    `• Chức vụ: ${ROLE_DISPLAY[member.role]}`,
+    `• Đơn vị: ${member.groupLabel}`,
+    `• Kết quả: ${member.contractCount} HĐ | AFYP ${formatVND(member.totalAFYP)} | IP ${formatVND(member.totalIP)}`,
+    ``,
+    `1) HOA HỒNG & THƯỞNG CHÍNH SÁCH 2026: ${formatVND(member.commissionAndPolicyTotal)}`,
+  ];
+
+  const positiveComm = member.commissionAndAllowanceItems.filter((x) => x.amount > 0);
+  const positivePolicy = member.policyBonusItems.filter((x) => x.amount > 0);
+  for (const item of [...positiveComm, ...positivePolicy]) {
+    lines.push(`• ${item.label}: ${formatVND(item.amount)}`);
+  }
+  if (positiveComm.length === 0 && positivePolicy.length === 0) {
+    lines.push(`• Chưa phát sinh hoa hồng & thưởng chính sách trong kỳ`);
+  }
+
+  lines.push(
+    ``,
+    `2) THƯỞNG MEMO & THI ĐUA: ${formatVND(member.memoCashTotal)} (${member.achievedMemoCount} memo đạt)`
+  );
+  const achievedMemos = member.memoItems.filter((m) => m.achieved);
+  if (achievedMemos.length > 0) {
+    for (const m of achievedMemos) {
+      const giftStr = m.gifts.length > 0 ? ` + Quà: ${m.gifts.join(', ')}` : '';
+      lines.push(`• [${m.docNumber || 'Memo'}] ${m.memoName}: ${formatVND(m.cashAmount)}${giftStr}`);
+    }
+  } else {
+    lines.push(`• Chưa đạt thưởng Memo tiền mặt trong kỳ`);
+  }
+
+  lines.push(
+    ``,
+    `3) TỔNG HỢP & THỰC LĨNH:`,
+    `• Tổng thu nhập (Gross): ${formatVND(member.grossTotal)}`,
+    `• Khấu trừ (${member.deductionLabel}): -${formatVND(member.deductionAmount)}`,
+    `• THỰC LĨNH (NET): ${formatVND(member.netIncome)}`
+  );
+
+  const nextTips: string[] = [];
+  for (const p of member.policyBonusItems) {
+    if (p.status !== 'achieved' && p.progress?.gapText) {
+      nextTips.push(`${p.label}: ${p.progress.gapText}`);
+    }
+  }
+  for (const ep of member.extraPolicyMilestones) {
+    nextTips.push(`${ep.label}: ${ep.gapText}`);
+  }
+  for (const m of member.memoItems) {
+    if (!m.achieved && m.progress?.gapText) {
+      nextTips.push(`${m.memoName}: ${m.progress.gapText}`);
+    }
+  }
+
+  if (nextTips.length > 0) {
+    lines.push(``, `4) MỤC TIÊU CẬN MỐC TIẾP THEO:`);
+    for (const tip of nextTips.slice(0, 2)) {
+      lines.push(`• ${tip}`);
     }
   }
 
