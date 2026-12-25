@@ -1,5 +1,5 @@
 import { AgentTVV, Contract, SystemState } from '../types/bvnt';
-import { syncCanonicalBanBinh33ToState } from '../utils/tvvRosterParser';
+import { syncCanonicalBanBinh36ToState } from '../utils/tvvRosterParser';
 import { createPreloadedMemos } from './preloadedMemos';
 
 function mkContract(
@@ -159,9 +159,9 @@ function attachSampleContractHistory(tvvs: AgentTVV[], evalMonth: 10 | 11): Agen
  */
 export function createSampleBanBinhState(evalMonth: 10 | 11 = 11): SystemState {
   if (evalMonth === 10) {
-    return syncCanonicalBanBinh33ToState(createSampleBanBinhOctState());
+    return syncCanonicalBanBinh36ToState(createSampleBanBinhOctState());
   }
-  return syncCanonicalBanBinh33ToState(createSampleBanBinhNovState());
+  return syncCanonicalBanBinh36ToState(createSampleBanBinhNovState());
 }
 
 function createSampleBanBinhNovState(): SystemState {
@@ -675,7 +675,7 @@ function createSampleBanBinhNovState(): SystemState {
       id: bmId,
       name: 'Nguyễn Văn Bình',
       agentCode: 'D263732219',
-      startDate: '2026-08-01',
+      startDate: '2026-07-19',
       roleEffectiveDate: '2026-08-01',
       managerType: 'lateral',
       directPumIds: [],
@@ -1188,7 +1188,7 @@ function createSampleBanBinhOctState(): SystemState {
       id: bmId,
       name: 'Nguyễn Văn Bình',
       agentCode: 'D263732219',
-      startDate: '2026-08-01',
+      startDate: '2026-07-19',
       roleEffectiveDate: '2026-08-01',
       managerType: 'lateral',
       directPumIds: [],

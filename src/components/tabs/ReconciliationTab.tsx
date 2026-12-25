@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Award,
   CheckCircle2,
   Clock,
   Edit3,
   FileSpreadsheet,
+  FileUp,
   Filter,
   Receipt,
   Search,
@@ -26,6 +27,7 @@ import { resolveTvvManagerChain } from '../../utils/agentAdmin';
 import { buildBanLedger, filterLedger } from '../../utils/contractLedger';
 import { formatDateVN, formatMillion, formatVND, getPeriodKey } from '../../utils/format';
 import { ContractEditorModal } from '../common/ContractEditorModal';
+import { RosterImportModal } from '../common/RosterImportModal';
 import { AnimatedNumber } from '../ui/AnimatedNumber';
 import { BentoCard } from '../ui/BentoCard';
 import { IncomeBreakdownSubTab } from './IncomeBreakdownSubTab';
@@ -39,7 +41,13 @@ export const ReconciliationTab: React.FC<ReconciliationTabProps> = ({
   state,
   evaluation,
 }) => {
-  const { updateTvv, updateUm, updateBm, clearImportedHistory, showToast } = useAppStore();
+  const { updateTvv, updateUm, updateBm, clearImportedHistory, applyParsedTvvRoster, showToast } =
+    useAppStore();
+  const rosterInputRef = useRef<HTMLInputElement>(null);
+  const [rosterModalState, setRosterModalState] = useState<{ open: boolean; file: File | null }>({
+    open: false,
+    file: null,
+  });
 
   const [subMode, setSubMode] = useState<'contracts' | 'income' | 'breakdown'>('contracts');
   const currentPeriod = getPeriodKey(state.settings.evalYear, state.settings.evalMonth);
@@ -353,12 +361,33 @@ export const ReconciliationTab: React.FC<ReconciliationTabProps> = ({
                 Chi tiết Thưởng &amp; Dự báo Thu nhập
               </button>
             </div>
+            <input
+              ref={rosterInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                setRosterModalState({ open: true, file });
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => rosterInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#E5B44B] px-3 py-2 text-xs font-extrabold text-[#0B1B3B] hover:brightness-95 transition"
+              title="Cập nhật Danh sách Thành viên từ file APM01 / Excel / CSV"
+            >
+              <FileUp className="h-3.5 w-3.5" />
+              Cập nhật DS Thành viên (.xlsx)
+            </button>
             <button
               type="button"
               onClick={() => {
                 if (
                   window.confirm(
-                    'Xác nhận xóa toàn bộ dữ liệu BC02 / BK07 cũ và đặt lại ký quỹ về 0 đ?\n\n(Danh sách 33 thành viên và toàn bộ Memo sẽ được giữ nguyên.)'
+                    'Xác nhận xóa toàn bộ dữ liệu BC02 / BK07 cũ và đặt lại ký quỹ về 0 đ?\n\n(Danh sách 36 thành viên và toàn bộ Memo sẽ được giữ nguyên.)'
                   )
                 ) {
                   clearImportedHistory();
@@ -723,6 +752,16 @@ export const ReconciliationTab: React.FC<ReconciliationTabProps> = ({
         targetPeriod={editorState.targetPeriod}
         onClose={() => setEditorState((prev) => ({ ...prev, open: false }))}
         onSave={handleSaveEditedContract}
+      />
+
+      <RosterImportModal
+        open={rosterModalState.open}
+        initialFile={rosterModalState.file}
+        currentState={state}
+        onClose={() => setRosterModalState({ open: false, file: null })}
+        onConfirmApply={(rows, msg) => {
+          applyParsedTvvRoster(rows, msg);
+        }}
       />
     </div>
   );

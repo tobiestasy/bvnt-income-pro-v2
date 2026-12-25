@@ -16,7 +16,7 @@ describe('memberIncomeBreakdown', () => {
       mode: 'actual',
     });
 
-    expect(summary.members).toHaveLength(33);
+    expect(summary.members).toHaveLength(36);
 
     // Kiểm tra BM
     const bmItem = summary.members.find((m) => m.role === 'BM');

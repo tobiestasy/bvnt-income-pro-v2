@@ -32,6 +32,7 @@ import { formatDateVN, formatMillion, formatVND, generateId, getPeriodKey } from
 import { calcDefaultPremiumSplit, evaluateSystem } from '../../utils/policyEngine';
 import { useAppStore } from '../../store/useAppStore';
 import { MoneyInput } from '../common/MoneyInput';
+import { RosterImportModal } from '../common/RosterImportModal';
 import { Drawer } from '../ui/Drawer';
 
 interface StructureTabProps {
@@ -176,7 +177,11 @@ export const StructureTab: React.FC<StructureTabProps> = ({
 }) => {
   const currentPeriod = getPeriodKey(state.settings.evalYear, state.settings.evalMonth);
   const rosterInputRef = useRef<HTMLInputElement>(null);
-  const importTvvRosterExcel = useAppStore((s) => s.importTvvRosterExcel);
+  const applyParsedTvvRoster = useAppStore((s) => s.applyParsedTvvRoster);
+  const [rosterModalState, setRosterModalState] = useState<{ open: boolean; file: File | null }>({
+    open: false,
+    file: null,
+  });
   const [selectedPeriod, setSelectedPeriod] = useState<string>(currentPeriod);
   const [zoom, setZoom] = useState<number>(100);
   const [selectedPerson, setSelectedPerson] = useState<SelectedPersonDetail | null>(null);
@@ -524,34 +529,28 @@ export const StructureTab: React.FC<StructureTabProps> = ({
             </div>
           </div>
 
-          {/* Công cụ Nhập Danh sách TVV (.xlsx) + Thu phóng */}
+          {/* Công cụ Nhập Danh sách Thành viên (.xlsx/.csv) + Thu phóng */}
           <div className="flex flex-wrap items-center gap-2">
             <input
               ref={rosterInputRef}
               type="file"
-              accept=".xlsx,.xls"
+              accept=".xlsx,.xls,.csv"
               className="hidden"
-              onChange={async (e) => {
+              onChange={(e) => {
                 const file = e.target.files?.[0];
                 e.target.value = '';
                 if (!file) return;
-                try {
-                  await importTvvRosterExcel(file);
-                } catch (err) {
-                  onShowToast?.(
-                    err instanceof Error ? err.message : 'Lỗi đọc tệp Danh sách TVV (.xlsx).'
-                  );
-                }
+                setRosterModalState({ open: true, file });
               }}
             />
             <button
               type="button"
               onClick={() => rosterInputRef.current?.click()}
-              className="btn-gold text-xs py-1.5 px-3"
-              title="Nhập file Excel Danh sách TVV (.xlsx) để tự cập nhật nhân sự & sơ đồ nhánh"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0B1B3B] border border-[#E5B44B] px-3 py-1.5 text-xs font-extrabold text-[#E5B44B] shadow-sm hover:bg-[#132957] transition"
+              title="Tải file APM01 / Danh sách Thành viên (.xlsx/.csv) và xem trước thay đổi"
             >
               <FileUp className="w-3.5 h-3.5" />
-              Nhập Danh sách TVV (.xlsx)
+              Nhập / Cập nhật DS Thành viên (.xlsx)
             </button>
 
             <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 p-1">
@@ -1489,6 +1488,16 @@ export const StructureTab: React.FC<StructureTabProps> = ({
           </div>
         )}
       </Drawer>
+
+      <RosterImportModal
+        open={rosterModalState.open}
+        initialFile={rosterModalState.file}
+        currentState={state}
+        onClose={() => setRosterModalState({ open: false, file: null })}
+        onConfirmApply={(rows, msg) => {
+          applyParsedTvvRoster(rows, msg);
+        }}
+      />
     </div>
   );
 };

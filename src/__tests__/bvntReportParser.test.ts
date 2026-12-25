@@ -697,10 +697,10 @@ describe('BVNT Income Pro 2026 — Parser Báo cáo thực tế BC02 / BK07 & PD
     expect(parsedBk07.records[1].dataMonth).toBe('2026-11');
 
     // Áp dụng vào state 33 thành viên: PUM Thủy nhận HĐ cá nhân 13.000.400đ, TVV Lê Yến Ngọc đủ 2tr ký quỹ (1.8tr + 200k)
-    const base33 = createSampleBanBinhState(11);
-    const preview = await previewBvntReports([bc02File], [bk07File], base33);
-    const synced = applyBvntReportsToState(base33, preview);
-    expect(1 + synced.ums.length + synced.pums.length + synced.tvvs.length).toBe(33); // Không tạo trùng PUM Thủy thành TVV!
+    const base36 = createSampleBanBinhState(11);
+    const preview = await previewBvntReports([bc02File], [bk07File], base36);
+    const synced = applyBvntReportsToState(base36, preview);
+    expect(1 + synced.ums.length + synced.pums.length + synced.tvvs.length).toBe(36); // Không tạo trùng PUM Thủy thành TVV!
     const pumThuy = synced.pums.find((p) => p.agentCode === 'D269979582')!;
     expect(pumThuy.personalContracts).toHaveLength(1);
     expect(pumThuy.personalContracts[0].ip).toBe(13_000_400);
@@ -712,7 +712,7 @@ describe('BVNT Income Pro 2026 — Parser Báo cáo thực tế BC02 / BK07 & PD
     const cleared = removeImportedHistoryFromState(synced);
     expect(cleared.bc02Records).toEqual([]);
     expect(cleared.bk07Records).toEqual([]);
-    expect(1 + cleared.ums.length + cleared.pums.length + cleared.tvvs.length).toBe(33);
+    expect(1 + cleared.ums.length + cleared.pums.length + cleared.tvvs.length).toBe(36);
     expect(cleared.memos).toHaveLength(13);
     expect(cleared.tvvs.every((t) => t.depositPaidPreviously === 0)).toBe(true);
     expect(cleared.pums.find((p) => p.agentCode === 'D269979582')!.personalContracts).toHaveLength(0);

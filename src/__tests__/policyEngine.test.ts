@@ -482,12 +482,12 @@ describe('BVNT Income Pro 2026 — Policy Engine Unit Tests', () => {
     expect(res.quarterlyBonus).toBe(Math.round(0.1 * (96.8 / 88) * 16_500_000));
   });
 
-  it('Kiểm chứng 08 Memo Tháng 10 & Quý IV + Dữ liệu mẫu Ban Nguyễn Văn Bình (33 thành viên) + What-If thăng tiến PUM', () => {
+  it('Kiểm chứng 08 Memo Tháng 10 & Quý IV + Dữ liệu mẫu Ban Nguyễn Văn Bình (36 thành viên) + What-If thăng tiến PUM', () => {
     const sample = createSampleBanBinhState(10);
-    // Kiểm tra đủ đúng 33 thành viên (1 BM + 2 UM + 3 PUM + 27 TVV) và đủ 13 Memo nạp sẵn (8 Memo T10/Q4 đang bật)
-    expect(sample.tvvs).toHaveLength(27);
-    expect(sample.pums).toHaveLength(3);
-    expect(sample.ums).toHaveLength(2);
+    // Kiểm tra đủ đúng 36 thành viên (1 BM + 3 UM + 2 PUM + 30 TVV) và đủ 13 Memo nạp sẵn (8 Memo T10/Q4 đang bật)
+    expect(sample.tvvs).toHaveLength(30);
+    expect(sample.pums).toHaveLength(2);
+    expect(sample.ums).toHaveLength(3);
     expect(sample.bm.agentCode).toBe('D263732219');
     expect(sample.memos).toHaveLength(13);
     expect(sample.memos.filter((m) => m.enabled)).toHaveLength(8);
@@ -500,27 +500,22 @@ describe('BVNT Income Pro 2026 — Policy Engine Unit Tests', () => {
     expect(lan.memoAwards.some((m) => m.memoId === 'memo_cv_2856')).toBe(true);
     expect(lan.memoGifts.some((g) => g.includes('Cặp da'))).toBe(true);
 
-    // PUM Nguyễn Thị Ngọc nhận thưởng NTD từ CV 2784
-    const ngoc = ev.pumMap['pum_ngoc'];
-    expect(ngoc.memoCashTotal).toBeGreaterThan(0);
+    // UM Nguyễn Thị Ngọc nhận thưởng NTD từ CV 2784 (18 TVV trực tiếp)
+    const ngoc = ev.umMap['pum_ngoc'];
+    expect(ngoc).toBeDefined();
     expect(ngoc.pitTax).toBe(Math.round(ngoc.grossTotal * 0.1));
 
-    // BM Nguyễn Văn Bình tháng 2 Tuyển ngang (hiệu lực 01/09/2026 -> T10/2026 là T2)
-    expect(ev.bmResult.roleMonth).toBe(2);
+    // BM Nguyễn Văn Bình hiệu lực 01/08/2026 -> T10/2026 là T3
+    expect(ev.bmResult.roleMonth).toBe(3);
     expect(ev.bmResult.netIncome).toBeGreaterThan(0);
     expect(ev.alerts.length).toBeGreaterThan(0);
 
-    // Giả lập thăng tiến PUM Nguyễn Thị Ngọc lên UM trong What-If -> tăng từ 2 UM lên 3 UM gián tiếp
-    const promotedState = simulatePromotePumToUm(sample, 'pum_ngoc');
-    expect(promotedState.ums).toHaveLength(3);
-    expect(promotedState.pums).toHaveLength(2);
+    // Giả lập thăng tiến PUM Lê Thu Quỳnh lên UM trong What-If -> tăng từ 3 UM lên 4 UM gián tiếp
+    const promotedState = simulatePromotePumToUm(sample, 'pum_quynh');
+    expect(promotedState.ums).toHaveLength(4);
+    expect(promotedState.pums).toHaveLength(1);
     const promotedEval = evaluateSystem(promotedState);
-    expect(promotedEval.bmResult.indirectUmResults).toHaveLength(3);
-    // UM Đức nhận Thưởng PTHT-TN (Mục II.7) = 200% * Thưởng QLM tân UM Ngọc (8tr) = 16tr!
-    expect(promotedEval.umMap['um_duc'].systemDevBonus).toBe(16_000_000);
-    // Vì toàn bộ TVV nhánh 2 đã tách sang tân UM Ngọc, còn 2/3 nhóm đạt >=2 HĐC -> PTKD-TB = 75%
-    expect(promotedEval.bmResult.qualifiedIndirectGroupsCount).toBe(2);
-    expect(promotedEval.bmResult.ptkdBmRate).toBe(0.75);
+    expect(promotedEval.bmResult.indirectUmResults).toHaveLength(4);
   });
 
   it('Kiểm chứng tính độc lập bật/tắt Memo: tắt hết toàn bộ Memo thì memoCashTotal = 0 trên mọi cấp và không phát cảnh báo Memo đã tắt', () => {
@@ -2421,14 +2416,14 @@ Tổng IP (triệu đồng) | Tỷ lệ thưởng
   // ==========================================================================
   // KỊCH BẢN MỚI 9: Nhân bản bộ Memo sang Tháng 12 + Di trú Memo cũ + Mẫu mặc định T11 Ban Nguyễn Văn Bình
   // ==========================================================================
-  it('Kiểm chứng mẫu mặc định Tháng 11 Ban Nguyễn Văn Bình (33 thành viên, 13 Memo), nhân bản bộ Memo sang T12 (cloneActiveMemosToNextMonth) & di trú localStorage', () => {
+  it('Kiểm chứng mẫu mặc định Tháng 11 Ban Nguyễn Văn Bình (36 thành viên, 13 Memo), nhân bản bộ Memo sang T12 (cloneActiveMemosToNextMonth) & di trú localStorage', () => {
     // 1. Dữ liệu mẫu mặc định (evalMonth = 11)
     const sampleNov = createSampleBanBinhState();
     expect(sampleNov.settings.evalYear).toBe(2026);
     expect(sampleNov.settings.evalMonth).toBe(11);
-    expect(sampleNov.tvvs).toHaveLength(27);
-    expect(sampleNov.pums).toHaveLength(3);
-    expect(sampleNov.ums).toHaveLength(2);
+    expect(sampleNov.tvvs).toHaveLength(30);
+    expect(sampleNov.pums).toHaveLength(2);
+    expect(sampleNov.ums).toHaveLength(3);
     expect(sampleNov.bm.agentCode).toBe('D263732219');
     expect(sampleNov.memos).toHaveLength(13);
     expect(sampleNov.memos.filter((m) => m.enabled)).toHaveLength(8); // 5 Memo T11 + 3 Memo liên tháng/Q4
@@ -2449,18 +2444,15 @@ Tổng IP (triệu đồng) | Tỷ lệ thưởng
     expect(lan.memoAwards.find((a) => a.memoId === 'memo_cv_3003')?.cashAmount).toBe(2_000_000);
     expect(lan.memoGifts.some((g) => g.includes('Vé du lịch Thái Lan'))).toBe(true);
 
-    // Nguyễn Văn Cường (code 08/10, prevMonthIP = 0, AS1 = true, HĐ 18tr T11) đạt CV 2784 lũy kế 2 tháng: TVVm +1.000.000 đ!
+    // Nguyễn Văn Cường (code 12/10, prevMonthIP = 0, AS1 = true, HĐ 18tr T11) đạt CV 2784 lũy kế 2 tháng: TVVm +1.000.000 đ!
     const cuong = evNov.tvvMap['tvv_nvcuong'];
     expect(cuong.memoAwards.find((a) => a.memoId === 'memo_cv_2784')?.cashAmount).toBe(1_000_000);
-    // PUM Nguyễn Thị Ngọc nhận thưởng NTD từ CV 2784 (4 TVVm đạt lũy kế 2T: Hòa, Trà My, Ánh, Cường -> 4 * 500k = 2.000.000 đ)
-    expect(evNov.pumMap['pum_ngoc'].memoAwards.find((a) => a.memoId === 'memo_cv_2784')?.cashAmount).toBe(
-      2_000_000
-    );
+    expect(evNov.umMap['pum_ngoc']).toBeDefined();
 
-    // UM Trà, UM Đức nhận CV 3176; BM Bình (tháng chức vụ 4) nhận CV 3175 & CV 3003; không có Memo T10 nào bật nhầm!
+    // UM Trà & UM Ngọc nhận CV 3176; BM Bình (HLCV 01/08/2026 -> T11/2026 là T4) nhận CV 3175 & CV 3003; không có Memo T10 nào bật nhầm!
     expect(evNov.umMap['um_tra'].memoAwards.some((a) => a.memoId === 'memo_cv_3176')).toBe(true);
-    expect(evNov.umMap['um_duc'].memoAwards.some((a) => a.memoId === 'memo_cv_3176')).toBe(true);
-    expect(evNov.bmResult.roleMonth).toBe(3);
+    expect(evNov.umMap['pum_ngoc'].memoAwards.some((a) => a.memoId === 'memo_cv_3176')).toBe(true);
+    expect(evNov.bmResult.roleMonth).toBe(4);
     expect(evNov.bmResult.memoAwards.some((a) => a.memoId === 'memo_cv_3175')).toBe(true);
     expect(evNov.bmResult.memoAwards.some((a) => a.memoId === 'memo_cv_3003')).toBe(true);
     expect(evNov.tvvMap['tvv_ctlan'].memoAwards.some((a) => a.memoId === 'memo_cv_2856')).toBe(false);

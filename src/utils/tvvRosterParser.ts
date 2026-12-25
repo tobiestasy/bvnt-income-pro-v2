@@ -1,49 +1,72 @@
 import * as XLSX from 'xlsx';
 import {
   AgentTVV,
-  ManagerBM,
   ManagerPUM,
   ManagerUM,
   RoleType,
   SystemState,
 } from '../types/bvnt';
-import { parseReportDate } from './bvntReportParser';
+import {
+  parseCsvText,
+  parseReportDate,
+  syncStateWithImportedHistoryForPeriod,
+} from './bvntReportParser';
 import { generateId, parseISODateParts } from './format';
 import { MAX_TVV_DEPOSIT } from './policyEngine';
 
 /**
- * Bộ đọc & đồng bộ file Excel "Danh sách TVV.xlsx" (11 cột A..K) và danh sách chuẩn
- * 33 thành viên của Ban Nguyễn Văn Bình.
- *
- * Cấu trúc 11 cột chuẩn của file Danh sách TVV.xlsx:
- * - Cột A (0): Trưởng Ban
- * - Cột B (1): Trưởng Nhóm
- * - Cột C (2): Mã TVV
- * - Cột D (3): Tên TVV
- * - Cột E (4): Ngày bắt đầu làm việc (DD/MM/YYYY)
- * - Cột F (5): Chức vụ ("Trưởng ban" / "Trưởng nhóm" / "Tiền trưởng nhóm" / "Tư vấn tài chính" — tiêu đề cột F có thể trống)
- * - Cột G (6): Ngày hiệu lực chức vụ (DD/MM/YYYY)
- * - Cột H (7): Mã TVV tuyển dụng
- * - Cột I (8): Tên TVV tuyển dụng
- * - Cột J (9): Chức vụ TVV tuyển dụng
- * - Cột K (10): ADO
+ * Bộ đọc & đồng bộ file Excel/CSV "Danh sách Thành viên" (chuẩn APM01 & mẫu 11 cột A..K)
+ * cùng danh sách chuẩn 36 thành viên của Ban Nguyễn Văn Bình (cập nhật 21/12/2026).
  */
 
 export interface TvvRosterRow {
-  divisionManagerRaw: string; // Cột A: Trưởng Ban
-  groupManagerRaw: string; // Cột B: Trưởng Nhóm
-  agentCode: string; // Cột C: Mã TVV
-  agentName: string; // Cột D: Tên TVV
-  startDate: string; // Cột E: YYYY-MM-DD
-  role: RoleType; // Cột F: BM | UM | PUM | TVV
+  divisionManagerRaw: string; // Ban / Trưởng Ban
+  groupManagerRaw: string; // Nhóm / Trưởng Nhóm
+  agentCode: string; // Mã TVV
+  agentName: string; // Tên TVV
+  startDate: string; // Ngày bắt đầu làm việc (YYYY-MM-DD)
+  role: RoleType; // Chức vụ: BM | UM | PUM | TVV
   roleRaw: string;
-  roleEffectiveDate: string; // Cột G: YYYY-MM-DD
-  recruiterCode: string; // Cột H: Mã TVV tuyển dụng
-  recruiterName: string; // Cột I: Tên TVV tuyển dụng
-  recruiterRoleRaw: string; // Cột J: Chức vụ TVV tuyển dụng
-  adoRaw: string; // Cột K: ADO
+  roleEffectiveDate: string; // Ngày hiệu lực chức vụ (YYYY-MM-DD)
+  recruiterCode: string; // Mã TVV tuyển dụng
+  recruiterName: string; // Tên TVV tuyển dụng
+  recruiterRoleRaw: string; // Chức vụ TVV tuyển dụng
+  adoRaw: string; // ADO
   adoCode?: string;
   adoName?: string;
+  statusRaw?: string; // Trạng thái TVV / Tình trạng
+  isActive?: boolean; // true = đang hoạt động; false = ngừng hoạt động
+}
+
+export interface ParsedRosterFile {
+  fileName: string;
+  sheetName: string;
+  format: 'apm01' | 'standard' | 'csv';
+  allRows: TvvRosterRow[];
+  divisions: string[];
+  defaultDivision: string;
+}
+
+export interface RosterDiffItem {
+  agentCode: string;
+  agentName: string;
+  oldRole?: RoleType;
+  newRole: RoleType;
+  oldGroup?: string;
+  newGroup?: string;
+  statusRaw?: string;
+  detail: string;
+}
+
+export interface RosterDiffPreview {
+  division: string;
+  totalInFile: number;
+  activeInFile: number;
+  added: RosterDiffItem[];
+  changed: RosterDiffItem[];
+  inactiveOrLeft: RosterDiffItem[];
+  unchangedCount: number;
+  rowsToApply: TvvRosterRow[];
 }
 
 export interface TvvRosterSyncResult {
@@ -53,6 +76,8 @@ export interface TvvRosterSyncResult {
   totalProcessed: number;
   message: string;
 }
+
+export const ALL_DIVISIONS_KEY = '__ALL__';
 
 function normCode(raw: unknown): string {
   return String(raw ?? '')
@@ -94,6 +119,26 @@ function parseRoleFromCell(raw: unknown): RoleType {
   return 'TVV';
 }
 
+function parseActiveStatus(raw: unknown): { statusRaw: string; isActive: boolean } {
+  const statusRaw = String(raw ?? '').trim();
+  if (!statusRaw) return { statusRaw: '', isActive: true };
+  const f = foldVi(statusRaw);
+  const inactiveKeywords = [
+    'ngung',
+    'cham dut',
+    'nghi viec',
+    'da nghi',
+    'huy ma',
+    'terminated',
+    'inactive',
+    'resigned',
+    'tam ngung',
+    'khoa ma',
+  ];
+  const isInactive = inactiveKeywords.some((kw) => f.includes(kw));
+  return { statusRaw, isActive: !isInactive };
+}
+
 function normalizeRosterDate(raw: unknown, fallback = '2026-09-01'): string {
   if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
     const y = raw.getUTCFullYear();
@@ -106,29 +151,52 @@ function normalizeRosterDate(raw: unknown, fallback = '2026-09-01'): string {
   return fallback;
 }
 
+const ADO_DEFAULT = 'Nguyễn Thị Thu Hiền (L2609038590)';
+
 /**
- * Danh sách chuẩn xác 33 thành viên của Ban Nguyễn Văn Bình (1 BM + 2 UM + 3 PUM + 27 TVV).
+ * Danh sách chuẩn xác 36 thành viên của Ban Nguyễn Văn Bình (cập nhật 21/12/2026):
+ * 1 BM + 3 UM (Lê Thu Trà, Nguyễn Thị Ngọc, Nguyễn Trung Đức) + 2 PUM (Lê Thu Quỳnh, Phạm Thị Thu Thủy) + 30 TVV.
  */
-export const CANONICAL_BAN_BINH_33_ROSTER: TvvRosterRow[] = [
+export const CANONICAL_BAN_BINH_36_ROSTER: TvvRosterRow[] = [
   // TRƯỞNG BAN (BM)
   {
     divisionManagerRaw: 'Nguyễn Văn Bình',
     groupManagerRaw: '',
     agentCode: 'D263732219',
     agentName: 'Nguyễn Văn Bình',
-    startDate: '2026-08-04',
+    startDate: '2026-07-19',
     role: 'BM',
     roleRaw: 'Trưởng ban',
-    roleEffectiveDate: '2026-09-01',
+    roleEffectiveDate: '2026-08-01',
     recruiterCode: '',
     recruiterName: '',
     recruiterRoleRaw: '',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
+    adoRaw: ADO_DEFAULT,
     adoName: 'Nguyễn Thị Thu Hiền',
     adoCode: 'L2609038590',
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
   },
 
-  // NHÁNH 1 — UM LÊ THU TRÀ (1 UM, 2 PUM, 8 TVV)
+  // TVV TRỰC TIẾP BM BÌNH (NHÓM TRỐNG)
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: '',
+    agentCode: 'D269951818',
+    agentName: 'Nguyễn Phương Anh',
+    startDate: '2026-11-18',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-11-18',
+    recruiterCode: 'D263732219',
+    recruiterName: 'Nguyễn Văn Bình',
+    recruiterRoleRaw: 'Trưởng ban',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+
+  // NHÓM 1 — UM LÊ THU TRÀ (1 UM, 2 PUM, 10 TVV)
   {
     divisionManagerRaw: 'Nguyễn Văn Bình',
     groupManagerRaw: 'Lê Thu Trà',
@@ -141,9 +209,9 @@ export const CANONICAL_BAN_BINH_33_ROSTER: TvvRosterRow[] = [
     recruiterCode: 'D263732219',
     recruiterName: 'Nguyễn Văn Bình',
     recruiterRoleRaw: 'Trưởng ban',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-    adoName: 'Nguyễn Thị Thu Hiền',
-    adoCode: 'L2609038590',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
   },
   {
     divisionManagerRaw: 'Nguyễn Văn Bình',
@@ -157,7 +225,9 @@ export const CANONICAL_BAN_BINH_33_ROSTER: TvvRosterRow[] = [
     recruiterCode: 'D263732298',
     recruiterName: 'Lê Thu Trà',
     recruiterRoleRaw: 'Trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
   },
   {
     divisionManagerRaw: 'Nguyễn Văn Bình',
@@ -171,7 +241,9 @@ export const CANONICAL_BAN_BINH_33_ROSTER: TvvRosterRow[] = [
     recruiterCode: 'D267680004',
     recruiterName: 'Lê Thu Quỳnh',
     recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
   },
   {
     divisionManagerRaw: 'Nguyễn Văn Bình',
@@ -185,7 +257,9 @@ export const CANONICAL_BAN_BINH_33_ROSTER: TvvRosterRow[] = [
     recruiterCode: 'D267680004',
     recruiterName: 'Lê Thu Quỳnh',
     recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
   },
   {
     divisionManagerRaw: 'Nguyễn Văn Bình',
@@ -199,7 +273,9 @@ export const CANONICAL_BAN_BINH_33_ROSTER: TvvRosterRow[] = [
     recruiterCode: 'D267680004',
     recruiterName: 'Lê Thu Quỳnh',
     recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
   },
   {
     divisionManagerRaw: 'Nguyễn Văn Bình',
@@ -213,7 +289,9 @@ export const CANONICAL_BAN_BINH_33_ROSTER: TvvRosterRow[] = [
     recruiterCode: 'D267680004',
     recruiterName: 'Lê Thu Quỳnh',
     recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
   },
   {
     divisionManagerRaw: 'Nguyễn Văn Bình',
@@ -227,7 +305,9 @@ export const CANONICAL_BAN_BINH_33_ROSTER: TvvRosterRow[] = [
     recruiterCode: 'D267680004',
     recruiterName: 'Lê Thu Quỳnh',
     recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
   },
   {
     divisionManagerRaw: 'Nguyễn Văn Bình',
@@ -241,7 +321,25 @@ export const CANONICAL_BAN_BINH_33_ROSTER: TvvRosterRow[] = [
     recruiterCode: 'D267680004',
     recruiterName: 'Lê Thu Quỳnh',
     recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Lê Thu Trà',
+    agentCode: 'D261111333',
+    agentName: 'Đinh Thị Thanh Ngân',
+    startDate: '2026-12-14',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-12-14',
+    recruiterCode: 'D267680004',
+    recruiterName: 'Lê Thu Quỳnh',
+    recruiterRoleRaw: 'Tiền trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
   },
   {
     divisionManagerRaw: 'Nguyễn Văn Bình',
@@ -255,7 +353,9 @@ export const CANONICAL_BAN_BINH_33_ROSTER: TvvRosterRow[] = [
     recruiterCode: 'D263732298',
     recruiterName: 'Lê Thu Trà',
     recruiterRoleRaw: 'Trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
   },
   {
     divisionManagerRaw: 'Nguyễn Văn Bình',
@@ -269,7 +369,9 @@ export const CANONICAL_BAN_BINH_33_ROSTER: TvvRosterRow[] = [
     recruiterCode: 'D269979582',
     recruiterName: 'Phạm Thị Thu Thủy',
     recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
   },
   {
     divisionManagerRaw: 'Nguyễn Văn Bình',
@@ -283,10 +385,334 @@ export const CANONICAL_BAN_BINH_33_ROSTER: TvvRosterRow[] = [
     recruiterCode: 'D269979582',
     recruiterName: 'Phạm Thị Thu Thủy',
     recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Lê Thu Trà',
+    agentCode: 'D269989305',
+    agentName: 'Lê Thị Hồng Nhung',
+    startDate: '2026-12-09',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-12-09',
+    recruiterCode: 'D269979582',
+    recruiterName: 'Phạm Thị Thu Thủy',
+    recruiterRoleRaw: 'Tiền trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
   },
 
-  // NHÁNH 2 — UM NGUYỄN TRUNG ĐỨC (1 UM, 1 PUM, 19 TVV)
+  // NHÓM 2 — UM NGUYỄN THỊ NGỌC (THĂNG CHỨC TRƯỞNG NHÓM HIỆU LỰC 01/12/2026) & 18 TVV TRỰC TIẾP
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D267662850',
+    agentName: 'Nguyễn Thị Ngọc',
+    startDate: '2026-09-16',
+    role: 'UM',
+    roleRaw: 'Trưởng nhóm',
+    roleEffectiveDate: '2026-12-01',
+    recruiterCode: 'D263732263',
+    recruiterName: 'Nguyễn Trung Đức',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D267685489',
+    agentName: 'Doãn Trung Quyết',
+    startDate: '2026-09-16',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-09-16',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D267681621',
+    agentName: 'Nguyễn Viết Minh',
+    startDate: '2026-09-18',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-09-18',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D267681779',
+    agentName: 'Phạm Thị Ót',
+    startDate: '2026-09-18',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-09-18',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D267716919',
+    agentName: 'Phùng Quỳnh Chi',
+    startDate: '2026-09-21',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-09-21',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D267717582',
+    agentName: 'Nguyễn Huy Chiến',
+    startDate: '2026-09-22',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-09-22',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D267717762',
+    agentName: 'Nguyễn Trang Vi Hương',
+    startDate: '2026-09-22',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-09-22',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D267717949',
+    agentName: 'Trịnh Khánh Huyền',
+    startDate: '2026-09-22',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-09-22',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D267664207',
+    agentName: 'Lê Thị Hoà',
+    startDate: '2026-10-12',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-10-12',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D267716787',
+    agentName: 'Vương Trà My',
+    startDate: '2026-10-12',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-10-12',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D267716926',
+    agentName: 'Nguyễn Văn Cường',
+    startDate: '2026-10-12',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-10-12',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D267717060',
+    agentName: 'Đinh Thị Ngọc Dung',
+    startDate: '2026-10-12',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-10-12',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D267717341',
+    agentName: 'Phạm Ngọc Ánh',
+    startDate: '2026-10-12',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-10-12',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D269904152',
+    agentName: 'Cao Thị Lan',
+    startDate: '2026-10-12',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-10-12',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D269904220',
+    agentName: 'Thái Quốc Anh',
+    startDate: '2026-10-12',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-10-12',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D269904668',
+    agentName: 'Nguyễn Thị Hạnh',
+    startDate: '2026-10-12',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-10-12',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D269904856',
+    agentName: 'Nguyễn Tiến Dũng',
+    startDate: '2026-10-12',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-10-12',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D269904887',
+    agentName: 'Vũ Quang Chính',
+    startDate: '2026-10-12',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-10-12',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+  {
+    divisionManagerRaw: 'Nguyễn Văn Bình',
+    groupManagerRaw: 'Nguyễn Thị Ngọc',
+    agentCode: 'D269922226',
+    agentName: 'Trần Thị Mai',
+    startDate: '2026-11-12',
+    role: 'TVV',
+    roleRaw: 'Tư vấn tài chính',
+    roleEffectiveDate: '2026-11-12',
+    recruiterCode: 'D267662850',
+    recruiterName: 'Nguyễn Thị Ngọc',
+    recruiterRoleRaw: 'Trưởng nhóm',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
+  },
+
+  // NHÓM 3 — UM NGUYỄN TRUNG ĐỨC (1 UM, 1 TVV TRỰC TIẾP)
   {
     divisionManagerRaw: 'Nguyễn Văn Bình',
     groupManagerRaw: 'Nguyễn Trung Đức',
@@ -299,9 +725,10 @@ export const CANONICAL_BAN_BINH_33_ROSTER: TvvRosterRow[] = [
     recruiterCode: 'D263732219',
     recruiterName: 'Nguyễn Văn Bình',
     recruiterRoleRaw: 'Trưởng ban',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
   },
-  // TVV trực tiếp của UM Nguyễn Trung Đức (hưởng 100% FYC & Thưởng Tuyển luyện UM)
   {
     divisionManagerRaw: 'Nguyễn Văn Bình',
     groupManagerRaw: 'Nguyễn Trung Đức',
@@ -314,337 +741,241 @@ export const CANONICAL_BAN_BINH_33_ROSTER: TvvRosterRow[] = [
     recruiterCode: 'D263732263',
     recruiterName: 'Nguyễn Trung Đức',
     recruiterRoleRaw: 'Trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D267662850',
-    agentName: 'Nguyễn Thị Ngọc',
-    startDate: '2026-09-16',
-    role: 'PUM',
-    roleRaw: 'Tiền trưởng nhóm',
-    roleEffectiveDate: '2026-09-16',
-    recruiterCode: 'D263732263',
-    recruiterName: 'Nguyễn Trung Đức',
-    recruiterRoleRaw: 'Trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D267685489',
-    agentName: 'Doãn Trung Quyết',
-    startDate: '2026-09-16',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-09-16',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D267681621',
-    agentName: 'Nguyễn Viết Minh',
-    startDate: '2026-09-18',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-09-18',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D267681779',
-    agentName: 'Phạm Thị Ót',
-    startDate: '2026-09-18',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-09-18',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D267716919',
-    agentName: 'Phùng Quỳnh Chi',
-    startDate: '2026-09-21',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-09-21',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D267717582',
-    agentName: 'Nguyễn Huy Chiến',
-    startDate: '2026-09-22',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-09-22',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D267717762',
-    agentName: 'Nguyễn Trang Vi Hương',
-    startDate: '2026-09-22',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-09-22',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D267717949',
-    agentName: 'Trịnh Khánh Huyền',
-    startDate: '2026-09-22',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-09-22',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D267664207',
-    agentName: 'Lê Thị Hoà',
-    startDate: '2026-10-12',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-10-12',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D267716787',
-    agentName: 'Vương Trà My',
-    startDate: '2026-10-12',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-10-12',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D267716926',
-    agentName: 'Nguyễn Văn Cường',
-    startDate: '2026-10-12',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-10-12',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D267717060',
-    agentName: 'Đinh Thị Ngọc Dung',
-    startDate: '2026-10-12',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-10-12',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D267717341',
-    agentName: 'Phạm Ngọc Ánh',
-    startDate: '2026-10-12',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-10-12',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D269904152',
-    agentName: 'Cao Thị Lan',
-    startDate: '2026-10-12',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-10-12',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D269904220',
-    agentName: 'Thái Quốc Anh',
-    startDate: '2026-10-12',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-10-12',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D269904668',
-    agentName: 'Nguyễn Thị Hạnh',
-    startDate: '2026-10-12',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-10-12',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D269904856',
-    agentName: 'Nguyễn Tiến Dũng',
-    startDate: '2026-10-12',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-10-12',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D269904887',
-    agentName: 'Vũ Quang Chính',
-    startDate: '2026-10-12',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-10-12',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
-  },
-  {
-    divisionManagerRaw: 'Nguyễn Văn Bình',
-    groupManagerRaw: 'Nguyễn Trung Đức',
-    agentCode: 'D269922226',
-    agentName: 'Trần Thị Mai',
-    startDate: '2026-11-12',
-    role: 'TVV',
-    roleRaw: 'Tư vấn tài chính',
-    roleEffectiveDate: '2026-11-12',
-    recruiterCode: 'D267662850',
-    recruiterName: 'Nguyễn Thị Ngọc',
-    recruiterRoleRaw: 'Tiền trưởng nhóm',
-    adoRaw: 'Nguyễn Thị Thu Hiền (L2609038590)',
+    adoRaw: ADO_DEFAULT,
+    statusRaw: 'Đang hoạt động',
+    isActive: true,
   },
 ];
 
-/**
- * Đọc ArrayBuffer của file Excel "Danh sách TVV.xlsx" (11 cột A..K, hỗ trợ tiêu đề cột F bị trống).
- */
-export function parseTvvRosterArrayBuffer(buffer: ArrayBuffer): TvvRosterRow[] {
-  const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
-  const firstSheetName = wb.SheetNames[0];
-  if (!firstSheetName) {
-    throw new Error('Tệp Excel không có trang tính (Sheet) nào.');
-  }
-  const sheet = wb.Sheets[firstSheetName];
-  const aoa = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
-    header: 1,
-    raw: true,
-    defval: '',
-  });
+// Alias tương thích ngược
+export const CANONICAL_BAN_BINH_33_ROSTER = CANONICAL_BAN_BINH_36_ROSTER;
 
-  // Tìm dòng tiêu đề (chứa "Mã TVV" ở cột C hoặc gần cột C), nếu không thấy thì mặc định dòng 0 là tiêu đề
+interface RosterColumnMap {
+  division: number;
+  group: number;
+  agentCode: number;
+  agentName: number;
+  startDate: number;
+  status: number;
+  role: number;
+  roleEffectiveDate: number;
+  recruiterCode: number;
+  recruiterName: number;
+  recruiterRole: number;
+  ado: number;
+}
+
+function isHeaderRepeatRow(row: unknown[]): boolean {
+  const joined = row.map((c) => foldVi(String(c ?? ''))).join(' | ');
+  return (
+    joined.includes('ma tvv') ||
+    joined.includes('ten tvv') ||
+    joined.includes('ngay bat dau lam viec') ||
+    joined.includes('chuc vu tvv')
+  );
+}
+
+function detectRosterColumns(aoa: unknown[][]): {
+  cols: RosterColumnMap;
+  startDataIdx: number;
+  isDoubleHeader: boolean;
+} {
   let headerRowIdx = -1;
-  let colOffset = 0;
-  for (let i = 0; i < Math.min(10, aoa.length); i++) {
+  let codeColFound = 2;
+
+  for (let i = 0; i < Math.min(12, aoa.length); i++) {
     const row = aoa[i] || [];
-    for (let c = 0; c < Math.min(6, row.length); c++) {
-      const cell = foldVi(String(row[c] ?? ''));
-      if (cell === 'ma tvv' || cell.includes('ma tvv')) {
+    for (let c = 0; c < row.length; c++) {
+      const f = foldVi(String(row[c] ?? ''));
+      if (f === 'ma tvv' || f === 'ma dai ly' || (f.includes('ma tvv') && !f.includes('tuyen dung'))) {
         headerRowIdx = i;
-        // Cột C có index 2
-        colOffset = c - 2;
+        codeColFound = c;
         break;
       }
     }
     if (headerRowIdx >= 0) break;
   }
 
-  const startDataIdx = headerRowIdx >= 0 ? headerRowIdx + 1 : 1;
-  const rows: TvvRosterRow[] = [];
+  if (headerRowIdx < 0) {
+    return {
+      cols: {
+        division: 0,
+        group: 1,
+        agentCode: 2,
+        agentName: 3,
+        startDate: 4,
+        status: -1,
+        role: 5,
+        roleEffectiveDate: 6,
+        recruiterCode: 7,
+        recruiterName: 8,
+        recruiterRole: 9,
+        ado: 10,
+      },
+      startDataIdx: 1,
+      isDoubleHeader: false,
+    };
+  }
+
+  const nextRow = aoa[headerRowIdx + 1] || [];
+  const nextRowFirstCode = normCode(nextRow[codeColFound]);
+  const nextRowLooksLikeData = /^[A-Z]\d{4,}$/i.test(nextRowFirstCode);
+  const isDoubleHeader =
+    headerRowIdx + 1 < aoa.length && !nextRowLooksLikeData && isHeaderRepeatRow(nextRow);
+
+  const startDataIdx = isDoubleHeader ? headerRowIdx + 2 : headerRowIdx + 1;
+  const maxCols = Math.max(
+    (aoa[headerRowIdx] || []).length,
+    isDoubleHeader ? nextRow.length : 0
+  );
+
+  const cols: RosterColumnMap = {
+    division: -1,
+    group: -1,
+    agentCode: -1,
+    agentName: -1,
+    startDate: -1,
+    status: -1,
+    role: -1,
+    roleEffectiveDate: -1,
+    recruiterCode: -1,
+    recruiterName: -1,
+    recruiterRole: -1,
+    ado: -1,
+  };
+
+  for (let c = 0; c < maxCols; c++) {
+    const h1 = foldVi(String((aoa[headerRowIdx] || [])[c] ?? ''));
+    const h2 = isDoubleHeader ? foldVi(String(nextRow[c] ?? '')) : '';
+    const h = `${h1} ${h2}`.trim();
+    if (!h) continue;
+
+    if (cols.division < 0 && (h.includes('truong ban') || h === 'ban' || h.startsWith('ban '))) {
+      cols.division = c;
+    } else if (
+      cols.group < 0 &&
+      (h.includes('truong nhom') || h === 'nhom' || h.startsWith('nhom '))
+    ) {
+      cols.group = c;
+    } else if (
+      cols.recruiterCode < 0 &&
+      (h.includes('ma tvv tuyen dung') ||
+        h.includes('ma ntd') ||
+        (h.includes('ma') && h.includes('tuyen dung')))
+    ) {
+      cols.recruiterCode = c;
+    } else if (
+      cols.recruiterName < 0 &&
+      (h.includes('ten tvv tuyen dung') ||
+        h.includes('ten ntd') ||
+        (h.includes('ten') && h.includes('tuyen dung')))
+    ) {
+      cols.recruiterName = c;
+    } else if (
+      cols.recruiterRole < 0 &&
+      h.includes('chuc vu') &&
+      h.includes('tuyen dung')
+    ) {
+      cols.recruiterRole = c;
+    } else if (
+      cols.agentCode < 0 &&
+      (h.includes('ma tvv') || h.includes('ma dai ly')) &&
+      !h.includes('tuyen dung')
+    ) {
+      cols.agentCode = c;
+    } else if (
+      cols.agentName < 0 &&
+      (h.includes('ten tvv') || h.includes('ten dai ly') || h.includes('ho ten')) &&
+      !h.includes('tuyen dung')
+    ) {
+      cols.agentName = c;
+    } else if (
+      cols.startDate < 0 &&
+      (h.includes('ngay bat dau') || h.includes('ngay bdlv') || h.includes('ngay cap ma'))
+    ) {
+      cols.startDate = c;
+    } else if (cols.status < 0 && (h.includes('trang thai') || h.includes('tinh trang'))) {
+      cols.status = c;
+    } else if (cols.roleEffectiveDate < 0 && h.includes('ngay hieu luc')) {
+      cols.roleEffectiveDate = c;
+    } else if (
+      cols.role < 0 &&
+      h.includes('chuc vu') &&
+      !h.includes('tuyen dung') &&
+      !h.includes('hieu luc')
+    ) {
+      cols.role = c;
+    } else if (cols.ado < 0 && h.includes('ado')) {
+      cols.ado = c;
+    }
+  }
+
+  // Fallback tương thích mẫu 11 cột có tiêu đề cột F (sau startDate) bị trống
+  if (cols.role < 0 && cols.startDate >= 0 && cols.status !== cols.startDate + 1) {
+    cols.role = cols.startDate + 1;
+  }
+
+  return { cols, startDataIdx, isDoubleHeader };
+}
+
+/**
+ * Đọc ArrayBuffer của file Danh sách Thành viên (.xlsx, .xls, .csv) chuẩn APM01 hoặc mẫu 11 cột.
+ */
+export function parseTvvRosterFileBuffer(
+  buffer: ArrayBuffer,
+  fileName = 'Danh_sach_TVV.xlsx'
+): ParsedRosterFile {
+  const isCsv = fileName.toLowerCase().endsWith('.csv');
+  let aoa: unknown[][];
+  let sheetName = 'CSV';
+
+  if (isCsv) {
+    const text = new TextDecoder('utf-8').decode(new Uint8Array(buffer));
+    aoa = parseCsvText(text);
+  } else {
+    const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
+    const apmSheet = wb.SheetNames.find((n) => foldVi(n).includes('apm01'));
+    sheetName = apmSheet || wb.SheetNames[0] || '';
+    if (!sheetName) {
+      throw new Error('Tệp Excel không có trang tính (Sheet) nào.');
+    }
+    const sheet = wb.Sheets[sheetName];
+    aoa = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      raw: true,
+      defval: '',
+    });
+  }
+
+  const { cols, startDataIdx, isDoubleHeader } = detectRosterColumns(aoa);
+  const rowByCode = new Map<string, TvvRosterRow>();
 
   for (let i = startDataIdx; i < aoa.length; i++) {
     const r = aoa[i] || [];
-    const getCol = (idx: number) => r[idx + colOffset];
+    if (isHeaderRepeatRow(r)) continue;
 
-    const agentCode = normCode(getCol(2));
-    const agentName = String(getCol(3) ?? '').trim();
+    const getAt = (idx: number) => (idx >= 0 ? r[idx] : '');
+    const agentCode = normCode(getAt(cols.agentCode));
+    const agentName = String(getAt(cols.agentName) ?? '').trim();
 
-    // Bỏ qua dòng trống hoặc dòng tổng cộng
-    if (!agentCode || !agentName || !/[A-Z]\d+/i.test(agentCode)) {
+    if (!agentCode || !agentName || !/^[A-Z]\d{4,}$/i.test(agentCode)) {
       continue;
     }
 
-    const startDate = normalizeRosterDate(getCol(4), '2026-09-01');
-    const roleRaw = String(getCol(5) ?? '').trim();
+    const startDate = normalizeRosterDate(getAt(cols.startDate), '2026-09-01');
+    const roleRaw = String(getAt(cols.role) ?? '').trim();
     const role = parseRoleFromCell(roleRaw);
-    const roleEffectiveDate = normalizeRosterDate(getCol(6), startDate);
-    const recruiterCode = normCode(getCol(7));
-    const recruiterName = String(getCol(8) ?? '').trim();
-    const recruiterRoleRaw = String(getCol(9) ?? '').trim();
-    const adoRaw = String(getCol(10) ?? '').trim();
+    const roleEffectiveDate = normalizeRosterDate(getAt(cols.roleEffectiveDate), startDate);
+    const recruiterCode = normCode(getAt(cols.recruiterCode));
+    const recruiterName = String(getAt(cols.recruiterName) ?? '').trim();
+    const recruiterRoleRaw = String(getAt(cols.recruiterRole) ?? '').trim();
+    const adoRaw = String(getAt(cols.ado) ?? '').trim();
     const { adoCode, adoName } = parseAdoCell(adoRaw);
+    const { statusRaw, isActive } = parseActiveStatus(getAt(cols.status));
 
-    rows.push({
-      divisionManagerRaw: String(getCol(0) ?? '').trim(),
-      groupManagerRaw: String(getCol(1) ?? '').trim(),
+    const parsedRow: TvvRosterRow = {
+      divisionManagerRaw: String(getAt(cols.division) ?? '').trim(),
+      groupManagerRaw: String(getAt(cols.group) ?? '').trim(),
       agentCode,
       agentName,
       startDate,
@@ -657,28 +988,248 @@ export function parseTvvRosterArrayBuffer(buffer: ArrayBuffer): TvvRosterRow[] {
       adoRaw,
       adoCode,
       adoName,
-    });
+      statusRaw,
+      isActive,
+    };
+
+    const existing = rowByCode.get(agentCode);
+    if (!existing || (!existing.isActive && parsedRow.isActive)) {
+      rowByCode.set(agentCode, parsedRow);
+    }
   }
 
-  if (rows.length === 0) {
+  const allRows = Array.from(rowByCode.values());
+  if (allRows.length === 0) {
     throw new Error(
-      'Không tìm thấy dòng nhân sự hợp lệ nào trong tệp Excel (kiểm tra Cột C: Mã TVV, Cột D: Tên TVV).'
+      'Không tìm thấy dòng nhân sự hợp lệ nào trong tệp (kiểm tra cột Mã TVV và Tên TVV).'
     );
   }
 
-  return rows;
-}
+  // Phát hiện danh sách Ban trong tệp
+  const divMap = new Map<string, string>();
+  for (const row of allRows) {
+    const rawDiv = row.divisionManagerRaw || (row.role === 'BM' ? row.agentName : '');
+    const clean = rawDiv.trim();
+    if (!clean) continue;
+    const key = foldVi(clean);
+    if (!divMap.has(key)) divMap.set(key, clean);
+  }
 
-export async function parseTvvRosterExcelFile(file: File): Promise<TvvRosterRow[]> {
-  const buf = await file.arrayBuffer();
-  return parseTvvRosterArrayBuffer(buf);
+  const divisions = Array.from(divMap.values());
+  const binhDiv = divisions.find((d) => foldVi(d).includes('nguyen van binh'));
+  const defaultDivision =
+    binhDiv || (divisions.length > 0 ? divisions[0] : ALL_DIVISIONS_KEY);
+
+  return {
+    fileName,
+    sheetName,
+    format: isCsv ? 'csv' : isDoubleHeader ? 'apm01' : 'standard',
+    allRows,
+    divisions,
+    defaultDivision,
+  };
 }
 
 /**
- * Đồng bộ an toàn danh sách nhân sự (từ Excel hoặc danh sách chuẩn 33 thành viên) vào `SystemState`:
+ * Tương thích ngược: trả về toàn bộ danh sách dòng đã đọc từ ArrayBuffer Excel.
+ */
+export function parseTvvRosterArrayBuffer(buffer: ArrayBuffer): TvvRosterRow[] {
+  return parseTvvRosterFileBuffer(buffer).allRows;
+}
+
+export async function parseTvvRosterFile(file: File): Promise<ParsedRosterFile> {
+  const buf = await file.arrayBuffer();
+  return parseTvvRosterFileBuffer(buf, file.name);
+}
+
+export async function parseTvvRosterExcelFile(file: File): Promise<TvvRosterRow[]> {
+  const parsed = await parseTvvRosterFile(file);
+  return filterRosterRowsByDivision(parsed.allRows, parsed.defaultDivision);
+}
+
+/**
+ * Lọc danh sách dòng theo Ban đã chọn.
+ */
+export function filterRosterRowsByDivision(
+  allRows: TvvRosterRow[],
+  division: string
+): TvvRosterRow[] {
+  if (!division || division === ALL_DIVISIONS_KEY) {
+    return allRows;
+  }
+  const target = foldVi(division);
+  return allRows.filter((r) => {
+    const rowDiv = foldVi(r.divisionManagerRaw);
+    if (rowDiv) return rowDiv === target;
+    return r.role === 'BM' && foldVi(r.agentName) === target;
+  });
+}
+
+/**
+ * Tính bảng Xem trước thay đổi (Diff Preview) giữa file mới và danh sách đang có trong hệ thống.
+ */
+export function buildRosterDiffPreview(
+  currentState: SystemState,
+  parsed: ParsedRosterFile,
+  selectedDivision: string
+): RosterDiffPreview {
+  const divisionRows = filterRosterRowsByDivision(parsed.allRows, selectedDivision);
+  const activeRows = divisionRows.filter((r) => r.isActive !== false);
+  const inactiveRows = divisionRows.filter((r) => r.isActive === false);
+
+  interface ExistingInfo {
+    agentCode: string;
+    agentName: string;
+    role: RoleType;
+    startDate: string;
+    roleEffectiveDate: string;
+    recruiterCode: string;
+    groupLabel: string;
+  }
+
+  const existingByCode = new Map<string, ExistingInfo>();
+  existingByCode.set(normCode(currentState.bm.agentCode), {
+    agentCode: normCode(currentState.bm.agentCode),
+    agentName: currentState.bm.name,
+    role: 'BM',
+    startDate: currentState.bm.startDate,
+    roleEffectiveDate: currentState.bm.roleEffectiveDate,
+    recruiterCode: '',
+    groupLabel: 'Trưởng ban',
+  });
+  for (const u of currentState.ums) {
+    existingByCode.set(normCode(u.agentCode), {
+      agentCode: normCode(u.agentCode),
+      agentName: u.name,
+      role: 'UM',
+      startDate: u.startDate,
+      roleEffectiveDate: u.roleEffectiveDate,
+      recruiterCode: normCode(u.recruiterCode),
+      groupLabel: u.name,
+    });
+  }
+  for (const p of currentState.pums) {
+    const parentUm = currentState.ums.find((u) => u.pumIds.includes(p.id));
+    existingByCode.set(normCode(p.agentCode), {
+      agentCode: normCode(p.agentCode),
+      agentName: p.name,
+      role: 'PUM',
+      startDate: p.startDate,
+      roleEffectiveDate: p.roleEffectiveDate,
+      recruiterCode: normCode(p.recruiterCode),
+      groupLabel: parentUm?.name || 'Nhóm TT BM',
+    });
+  }
+  for (const t of currentState.tvvs) {
+    const parentPum = currentState.pums.find((p) => p.tvvIds.includes(t.id));
+    const parentUm =
+      currentState.ums.find((u) => u.directTvvIds.includes(t.id)) ||
+      (parentPum ? currentState.ums.find((u) => u.pumIds.includes(parentPum.id)) : undefined);
+    existingByCode.set(normCode(t.agentCode), {
+      agentCode: normCode(t.agentCode),
+      agentName: t.name,
+      role: 'TVV',
+      startDate: t.startDate,
+      roleEffectiveDate: t.startDate,
+      recruiterCode: normCode(t.recruiterCode),
+      groupLabel: parentUm?.name || parentPum?.name || 'Nhóm TT BM',
+    });
+  }
+
+  const added: RosterDiffItem[] = [];
+  const changed: RosterDiffItem[] = [];
+  const inactiveOrLeft: RosterDiffItem[] = [];
+  let unchangedCount = 0;
+
+  const activeCodeSet = new Set<string>();
+
+  for (const row of activeRows) {
+    activeCodeSet.add(row.agentCode);
+    const prev = existingByCode.get(row.agentCode);
+    if (!prev) {
+      added.push({
+        agentCode: row.agentCode,
+        agentName: row.agentName,
+        newRole: row.role,
+        newGroup: row.groupManagerRaw || row.recruiterName || 'Trực thuộc BM',
+        statusRaw: row.statusRaw,
+        detail: `Thêm mới (${row.roleRaw || row.role}) • BĐLV ${row.startDate}`,
+      });
+      continue;
+    }
+
+    const diffs: string[] = [];
+    if (prev.role !== row.role) {
+      diffs.push(`Chức vụ: ${prev.role} → ${row.role}`);
+    }
+    if (
+      row.recruiterCode &&
+      prev.recruiterCode &&
+      row.recruiterCode !== prev.recruiterCode
+    ) {
+      diffs.push(`Đổi NTD: ${prev.recruiterCode} → ${row.recruiterCode}`);
+    }
+    if (prev.roleEffectiveDate !== row.roleEffectiveDate && row.role !== 'TVV') {
+      diffs.push(`HLCV: ${prev.roleEffectiveDate} → ${row.roleEffectiveDate}`);
+    }
+
+    if (diffs.length > 0) {
+      changed.push({
+        agentCode: row.agentCode,
+        agentName: row.agentName,
+        oldRole: prev.role,
+        newRole: row.role,
+        oldGroup: prev.groupLabel,
+        newGroup: row.groupManagerRaw || row.recruiterName || prev.groupLabel,
+        statusRaw: row.statusRaw,
+        detail: diffs.join(' • '),
+      });
+    } else {
+      unchangedCount += 1;
+    }
+  }
+
+  for (const row of inactiveRows) {
+    inactiveOrLeft.push({
+      agentCode: row.agentCode,
+      agentName: row.agentName,
+      oldRole: existingByCode.get(row.agentCode)?.role,
+      newRole: row.role,
+      statusRaw: row.statusRaw || 'Ngừng hoạt động',
+      detail: `Trạng thái trong file: ${row.statusRaw || 'Ngừng hoạt động'}`,
+    });
+  }
+
+  for (const [code, info] of existingByCode.entries()) {
+    if (activeCodeSet.has(code)) continue;
+    if (inactiveRows.some((r) => r.agentCode === code)) continue;
+    inactiveOrLeft.push({
+      agentCode: code,
+      agentName: info.agentName,
+      oldRole: info.role,
+      newRole: info.role,
+      oldGroup: info.groupLabel,
+      detail: 'Không có trong danh sách đang hoạt động của Ban trên tệp mới',
+    });
+  }
+
+  return {
+    division: selectedDivision,
+    totalInFile: divisionRows.length,
+    activeInFile: activeRows.length,
+    added,
+    changed,
+    inactiveOrLeft,
+    unchangedCount,
+    rowsToApply: activeRows,
+  };
+}
+
+/**
+ * Đồng bộ an toàn danh sách nhân sự (từ Excel/CSV hoặc danh sách chuẩn 36 thành viên) vào `SystemState`:
  * - Khớp theo Mã TVV (`agentCode`):
  *   + Nếu đã có: cập nhật Tên, Chức vụ, Ngày BĐLV, Ngày hiệu lực chức vụ, NTD trực tiếp, ADO;
- *     GIỮ NGUYÊN toàn bộ hợp đồng (`contracts`, `contractHistory`), lịch sử ký quỹ, BC02, BK07.
+ *     GIỮ NGUYÊN toàn bộ hợp đồng (`contracts`, `contractHistory`), lịch sử ký quỹ, BC02, BK07, Memo.
  *   + Nếu chưa có: thêm mới đúng cấp bậc & nối đúng nhánh PUM / UM / BM trên sơ đồ.
  */
 export function applyTvvRosterToState(
@@ -686,6 +1237,7 @@ export function applyTvvRosterToState(
   rows: TvvRosterRow[]
 ): TvvRosterSyncResult {
   const cloned: SystemState = JSON.parse(JSON.stringify(state));
+  const activeRows = rows.filter((r) => r.isActive !== false);
 
   // Lưu trữ hợp đồng / lịch sử cũ theo agentCode để bảo toàn 100% dù nhân sự thay đổi cấp bậc
   const oldTvvByCode = new Map<string, AgentTVV>();
@@ -700,9 +1252,21 @@ export function applyTvvRosterToState(
   let addedCount = 0;
   let updatedCount = 0;
 
-  // Sắp xếp thứ tự xử lý: BM -> UM -> PUM -> TVV để đảm bảo cấp trên luôn có ID trước khi nối tuyến dưới
+  const detachPumFromAllUms = (pumId: string) => {
+    for (const u of cloned.ums) {
+      u.pumIds = u.pumIds.filter((pid) => pid !== pumId);
+    }
+    cloned.bm.directPumIds = cloned.bm.directPumIds.filter((pid) => pid !== pumId);
+  };
+
+  const detachTvvFromAllParents = (tvvId: string) => {
+    for (const p of cloned.pums) p.tvvIds = p.tvvIds.filter((id) => id !== tvvId);
+    for (const u of cloned.ums) u.directTvvIds = u.directTvvIds.filter((id) => id !== tvvId);
+    cloned.bm.directTvvIds = cloned.bm.directTvvIds.filter((id) => id !== tvvId);
+  };
+
   const roleOrder: Record<RoleType, number> = { BM: 0, UM: 1, PUM: 2, TVV: 3 };
-  const sortedRows = [...rows].sort((a, b) => roleOrder[a.role] - roleOrder[b.role]);
+  const sortedRows = [...activeRows].sort((a, b) => roleOrder[a.role] - roleOrder[b.role]);
 
   // 1. Xử lý BM
   for (const row of sortedRows.filter((r) => r.role === 'BM')) {
@@ -738,7 +1302,6 @@ export function applyTvvRosterToState(
       }
       updatedCount += 1;
     } else {
-      // Kiểm tra nếu trước đó từng là PUM hoặc TVV (thăng tiến lên UM)
       const prevPum = oldPumByCode.get(row.agentCode);
       const prevTvv = oldTvvByCode.get(row.agentCode);
       const newUmId = prevPum?.id || generateId('um');
@@ -770,10 +1333,12 @@ export function applyTvvRosterToState(
         recruiterCode: row.recruiterCode,
       };
       if (prevPum) {
+        detachPumFromAllUms(prevPum.id);
         cloned.pums = cloned.pums.filter((p) => p.id !== prevPum.id);
         oldPumByCode.delete(row.agentCode);
       }
       if (prevTvv) {
+        detachTvvFromAllParents(prevTvv.id);
         cloned.tvvs = cloned.tvvs.filter((t) => t.id !== prevTvv.id);
         oldTvvByCode.delete(row.agentCode);
       }
@@ -816,12 +1381,7 @@ export function applyTvvRosterToState(
       existingPum.adoCode = row.adoCode ?? existingPum.adoCode;
       existingPum.adoName = row.adoName ?? existingPum.adoName;
 
-      // Gỡ khỏi UM cũ nếu chuyển nhánh, gắn vào UM cha hoặc nhóm TT BM
-      for (const u of cloned.ums) {
-        u.pumIds = u.pumIds.filter((pid) => pid !== existingPum.id);
-      }
-      cloned.bm.directPumIds = cloned.bm.directPumIds.filter((pid) => pid !== existingPum.id);
-
+      detachPumFromAllUms(existingPum.id);
       if (parentUm) {
         parentUm.pumIds.push(existingPum.id);
       } else {
@@ -830,6 +1390,7 @@ export function applyTvvRosterToState(
       updatedCount += 1;
     } else {
       const prevTvv = oldTvvByCode.get(row.agentCode);
+      const prevUm = oldUmByCode.get(row.agentCode);
       const newPumId = generateId('pum');
       const newPum: ManagerPUM = {
         id: newPumId,
@@ -837,11 +1398,15 @@ export function applyTvvRosterToState(
         agentCode: row.agentCode,
         startDate: row.startDate,
         roleEffectiveDate: row.roleEffectiveDate || row.startDate,
-        managerType: 'internal',
+        managerType: prevUm?.managerType ?? 'internal',
         recruiterId: parentId,
         recruiterCode: row.recruiterCode,
-        tvvIds: [],
-        personalContracts: prevTvv ? [...prevTvv.contracts] : [],
+        tvvIds: prevUm ? [...prevUm.directTvvIds] : [],
+        personalContracts: prevTvv
+          ? [...prevTvv.contracts]
+          : prevUm?.personalContracts
+            ? [...prevUm.personalContracts]
+            : [],
         priorRecruitedTVVm: 0,
         prior2MonthsFypTVVm: 0,
         adoCode: row.adoCode,
@@ -849,11 +1414,14 @@ export function applyTvvRosterToState(
       };
 
       if (prevTvv) {
+        detachTvvFromAllParents(prevTvv.id);
         cloned.tvvs = cloned.tvvs.filter((t) => t.id !== prevTvv.id);
-        for (const p of cloned.pums) p.tvvIds = p.tvvIds.filter((tid) => tid !== prevTvv.id);
-        for (const u of cloned.ums) u.directTvvIds = u.directTvvIds.filter((tid) => tid !== prevTvv.id);
-        cloned.bm.directTvvIds = cloned.bm.directTvvIds.filter((tid) => tid !== prevTvv.id);
         oldTvvByCode.delete(row.agentCode);
+        updatedCount += 1;
+      } else if (prevUm) {
+        cloned.bm.indirectUmIds = cloned.bm.indirectUmIds.filter((uid) => uid !== prevUm.id);
+        cloned.ums = cloned.ums.filter((u) => u.id !== prevUm.id);
+        oldUmByCode.delete(row.agentCode);
         updatedCount += 1;
       } else {
         addedCount += 1;
@@ -870,14 +1438,7 @@ export function applyTvvRosterToState(
   }
 
   // 4. Xử lý TVV
-  const detachTvvFromAllParents = (tvvId: string) => {
-    for (const p of cloned.pums) p.tvvIds = p.tvvIds.filter((id) => id !== tvvId);
-    for (const u of cloned.ums) u.directTvvIds = u.directTvvIds.filter((id) => id !== tvvId);
-    cloned.bm.directTvvIds = cloned.bm.directTvvIds.filter((id) => id !== tvvId);
-  };
-
   for (const row of sortedRows.filter((r) => r.role === 'TVV')) {
-    // Xác định người tuyển dụng trực tiếp (ưu tiên khớp chính xác Mã NTD ở Cột H)
     const recCode = row.recruiterCode;
     const targetPum = recCode
       ? cloned.pums.find((p) => normCode(p.agentCode) === recCode)
@@ -890,7 +1451,6 @@ export function applyTvvRosterToState(
           ? cloned.ums.find((u) => foldVi(u.name) === foldVi(row.groupManagerRaw))
           : undefined)
       : undefined;
-    const isBmDirect = !targetPum && !targetUm;
     const resolvedRecruiterId = targetPum
       ? targetPum.id
       : targetUm
@@ -899,7 +1459,6 @@ export function applyTvvRosterToState(
 
     const existingTvv = oldTvvByCode.get(row.agentCode);
     if (existingTvv) {
-      // Giữ nguyên 100% contracts, contractHistory, depositPaidPreviously, prevMonthIP, v.v.
       existingTvv.name = row.agentName;
       existingTvv.startDate = row.startDate;
       existingTvv.recruiterId = resolvedRecruiterId;
@@ -910,7 +1469,7 @@ export function applyTvvRosterToState(
       detachTvvFromAllParents(existingTvv.id);
       if (targetPum) targetPum.tvvIds.push(existingTvv.id);
       else if (targetUm) targetUm.directTvvIds.push(existingTvv.id);
-      else if (isBmDirect) cloned.bm.directTvvIds.push(existingTvv.id);
+      else cloned.bm.directTvvIds.push(existingTvv.id);
 
       updatedCount += 1;
     } else {
@@ -952,9 +1511,19 @@ export function applyTvvRosterToState(
     }
   }
 
+  // Bảo toàn & tự động khớp lại dữ liệu BC02 / BK07 theo Mã TVV nếu đã nạp trước đó
+  let finalState = cloned;
+  if ((cloned.bc02Records?.length || 0) > 0 || (cloned.bk07Records?.length || 0) > 0) {
+    finalState = syncStateWithImportedHistoryForPeriod(
+      cloned,
+      cloned.settings.evalYear,
+      cloned.settings.evalMonth
+    );
+  }
+
   const totalProcessed = addedCount + updatedCount;
   return {
-    state: cloned,
+    state: finalState,
     addedCount,
     updatedCount,
     totalProcessed,
@@ -963,18 +1532,21 @@ export function applyTvvRosterToState(
 }
 
 /**
- * Đồng bộ an toàn danh sách 33 thành viên chuẩn Ban Nguyễn Văn Bình vào state hiện tại
- * (dùng khi khởi động từ localStorage cũ hoặc nạp mẫu mà vẫn giữ nguyên BC02/BK07/HĐ dự kiến).
+ * Đồng bộ an toàn danh sách 36 thành viên chuẩn Ban Nguyễn Văn Bình vào state hiện tại
+ * (giữ nguyên toàn bộ BC02, BK07, Memo và HĐ dự kiến đã nhập).
  */
-export function syncCanonicalBanBinh33ToState(state: SystemState): SystemState {
+export function syncCanonicalBanBinh36ToState(state: SystemState): SystemState {
   if (normCode(state.bm.agentCode) !== 'D263732219') {
     return state;
   }
-  return applyTvvRosterToState(state, CANONICAL_BAN_BINH_33_ROSTER).state;
+  return applyTvvRosterToState(state, CANONICAL_BAN_BINH_36_ROSTER).state;
 }
 
+// Alias tương thích ngược
+export const syncCanonicalBanBinh33ToState = syncCanonicalBanBinh36ToState;
+
 /**
- * Tạo & tải xuống file Excel mẫu "Danh_sach_TVV_Ban_Nguyen_Van_Binh.xlsx" đúng chuẩn 11 cột A..K.
+ * Tạo & tải xuống file Excel mẫu "Danh_sach_TVV_Ban_Nguyen_Van_Binh_36.xlsx" đúng chuẩn 11 cột A..K.
  */
 export function downloadSampleTvvRosterExcel(): void {
   const header = [
@@ -997,7 +1569,7 @@ export function downloadSampleTvvRosterExcel(): void {
     return `${String(p.day).padStart(2, '0')}/${String(p.month).padStart(2, '0')}/${p.year}`;
   };
 
-  const rows = CANONICAL_BAN_BINH_33_ROSTER.map((r) => [
+  const rows = CANONICAL_BAN_BINH_36_ROSTER.map((r) => [
     r.divisionManagerRaw,
     r.groupManagerRaw,
     r.agentCode,
@@ -1027,5 +1599,5 @@ export function downloadSampleTvvRosterExcel(): void {
     { wch: 28 },
   ];
   XLSX.utils.book_append_sheet(wb, ws, 'Danh sách TVV');
-  XLSX.writeFile(wb, 'Danh_sach_TVV_Ban_Nguyen_Van_Binh_33.xlsx');
+  XLSX.writeFile(wb, 'Danh_sach_TVV_Ban_Nguyen_Van_Binh_36.xlsx');
 }

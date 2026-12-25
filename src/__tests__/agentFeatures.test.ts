@@ -37,36 +37,36 @@ import {
 } from '../utils/policyEngine';
 
 describe('Module 1 & 2: Quản trị Đại lý Đa cấp (Thêm mới, Đồng bộ & Xóa an toàn)', () => {
-  it('Thêm mới 1 TVV dưới quyền PUM Ngọc -> tự động cập nhật doanh số & thưởng cho PUM Ngọc, UM Đức và BM Bình', () => {
+  it('Thêm mới 1 TVV dưới quyền PUM Quỳnh -> tự động cập nhật doanh số & thưởng cho PUM Quỳnh, UM Trà và BM Bình', () => {
     const baseState = createSampleBanBinhState(11);
     const baseEval = evaluateSystem(baseState);
 
-    const basePumNgoc = baseEval.pumMap['pum_ngoc'];
-    const baseUmDuc = baseEval.umMap['um_duc'];
+    const basePumQuynh = baseEval.pumMap['pum_quynh'];
+    const baseUmTra = baseEval.umMap['um_tra'];
     const baseBmBinh = baseEval.bmResult;
 
     // Kiểm tra chống trùng mã đại lý
-    expect(isAgentCodeTaken(baseState, 'D267662850')).toBe(true); // Mã của PUM Ngọc
+    expect(isAgentCodeTaken(baseState, 'D267680004')).toBe(true); // Mã của PUM Quỳnh
     expect(isAgentCodeTaken(baseState, 'D269999888')).toBe(false);
 
-    // Thêm TVV mới dưới PUM Ngọc
+    // Thêm TVV mới dưới PUM Quỳnh
     const { state: addedState, newId } = addAgentToState(baseState, {
       role: 'TVV',
       name: 'Nguyễn Hoàng Phúc',
       agentCode: 'D269999888',
       startDate: '2026-11-02',
-      recruiterId: 'pum_ngoc',
+      recruiterId: 'pum_quynh',
       completedAS1: true,
       depositPaidPreviously: 500_000,
     });
     const createdId = newId!;
 
-    // Kiểm tra liên kết vào PUM Ngọc -> UM Đức -> BM Bình
-    const pumNgocAfterAdd = addedState.pums.find((p) => p.id === 'pum_ngoc')!;
-    expect(pumNgocAfterAdd.tvvIds).toContain(createdId);
+    // Kiểm tra liên kết vào PUM Quỳnh -> UM Trà -> BM Bình
+    const pumQuynhAfterAdd = addedState.pums.find((p) => p.id === 'pum_quynh')!;
+    expect(pumQuynhAfterAdd.tvvIds).toContain(createdId);
     const chain = resolveTvvManagerChain(addedState, createdId);
-    expect(chain.pum?.id).toBe('pum_ngoc');
-    expect(chain.um?.id).toBe('um_duc');
+    expect(chain.pum?.id).toBe('pum_quynh');
+    expect(chain.um?.id).toBe('um_tra');
     expect(chain.bm.id).toBe('bm_binh');
     expect(chain.isOrphan).toBe(false);
 
@@ -99,25 +99,25 @@ describe('Module 1 & 2: Quản trị Đại lý Đa cấp (Thêm mới, Đồng 
     };
 
     const nextEval = evaluateSystem(stateWithContract);
-    const nextPumNgoc = nextEval.pumMap['pum_ngoc'];
-    const nextUmDuc = nextEval.umMap['um_duc'];
+    const nextPumQuynh = nextEval.pumMap['pum_quynh'];
+    const nextUmTra = nextEval.umMap['um_tra'];
     const nextBmBinh = nextEval.bmResult;
 
-    // Doanh số FYP của PUM Ngọc, UM Đức, BM Bình đều tăng đúng 20.000.000 đ
-    expect(nextPumNgoc.teamTotalFYP - basePumNgoc.teamTotalFYP).toBe(20_000_000);
-    expect(nextUmDuc.groupTotalFYP - baseUmDuc.groupTotalFYP).toBe(20_000_000);
+    // Doanh số FYP của PUM Quỳnh, UM Trà, BM Bình đều tăng đúng 20.000.000 đ
+    expect(nextPumQuynh.teamTotalFYP - basePumQuynh.teamTotalFYP).toBe(20_000_000);
+    expect(nextUmTra.groupTotalFYP - baseUmTra.groupTotalFYP).toBe(20_000_000);
     expect(nextBmBinh.divisionTotalFYP - baseBmBinh.divisionTotalFYP).toBe(20_000_000);
 
-    // Vì PUM Ngọc tuyển trực tiếp (không phải UM Đức tự tuyển), UM Đức ghi nhận 70% FYC cho TVV này
-    const memberRowInUmDuc = nextUmDuc.memberRows.find(
+    // Vì PUM Quỳnh tuyển trực tiếp (không phải UM Trà tự tuyển), UM Trà ghi nhận 70% FYC cho TVV này
+    const memberRowInUmTra = nextUmTra.memberRows.find(
       (r) => r.tvvResult.tvv.id === createdId
     )!;
-    expect(memberRowInUmDuc.fycRatio).toBe(0.7);
-    expect(memberRowInUmDuc.recognizedFYC).toBe(Math.round(5_500_000 * 0.7)); // 3.850.000 đ
+    expect(memberRowInUmTra.fycRatio).toBe(0.7);
+    expect(memberRowInUmTra.recognizedFYC).toBe(Math.round(5_500_000 * 0.7)); // 3.850.000 đ
 
-    // Thưởng Đồng hành PUM Ngọc, PTKD UM Đức và PTKD-TB BM Bình đều tăng và không có NaN
-    expect(nextPumNgoc.companionBonus).toBeGreaterThan(basePumNgoc.companionBonus);
-    expect(nextUmDuc.ptkdBonus).toBeGreaterThan(baseUmDuc.ptkdBonus);
+    // Thưởng Đồng hành PUM Quỳnh, PTKD UM Trà và PTKD-TB BM Bình đều tăng và không có NaN
+    expect(nextPumQuynh.companionBonus).toBeGreaterThan(basePumQuynh.companionBonus);
+    expect(nextUmTra.ptkdBonus).toBeGreaterThan(baseUmTra.ptkdBonus);
     expect(nextBmBinh.ptkdBmBonus).toBeGreaterThan(baseBmBinh.ptkdBmBonus);
   });
 
@@ -135,7 +135,7 @@ describe('Module 1 & 2: Quản trị Đại lý Đa cấp (Thêm mới, Đồng 
     expect(res.error).toMatch(/đã tồn tại/i);
   });
 
-  it('Xóa TVV và xóa Cấp quản lý (PUM Ngọc) theo cả 2 phương án promote & detach không gây lỗi hay NaN', () => {
+  it('Xóa TVV và xóa Cấp quản lý (PUM Quỳnh) theo cả 2 phương án promote & detach không gây lỗi hay NaN', () => {
     const state = createSampleBanBinhState(11);
 
     // 1. Xóa 1 TVV
@@ -146,24 +146,24 @@ describe('Module 1 & 2: Quản trị Đại lý Đa cấp (Thêm mới, Đồng 
     const evalAfterDelTvv = evaluateSystem(afterDelTvv);
     expect(Number.isNaN(evalAfterDelTvv.bmResult.netIncome)).toBe(false);
 
-    // 2. Xóa PUM Ngọc theo phương án (a) promote: chuyển toàn bộ 11 TVV của PUM Ngọc lên UM Đức
-    const depInfo = countManagerDependents(state, 'PUM', 'pum_ngoc');
+    // 2. Xóa PUM Quỳnh theo phương án (a) promote: chuyển toàn bộ TVV của PUM Quỳnh lên UM Trà
+    const depInfo = countManagerDependents(state, 'PUM', 'pum_quynh');
     expect(depInfo.tvvCount).toBeGreaterThan(0);
-    expect(depInfo.parentLabel).toContain('Nguyễn Trung Đức');
+    expect(depInfo.parentLabel).toContain('Lê Thu Trà');
 
-    const promotedState = deleteManagerFromState(state, 'PUM', 'pum_ngoc', 'promote');
-    expect(promotedState.pums.some((p) => p.id === 'pum_ngoc')).toBe(false);
-    const umDucPromoted = promotedState.ums.find((u) => u.id === 'um_duc')!;
-    for (const tvvId of state.pums.find((p) => p.id === 'pum_ngoc')!.tvvIds) {
-      expect(umDucPromoted.directTvvIds).toContain(tvvId);
+    const promotedState = deleteManagerFromState(state, 'PUM', 'pum_quynh', 'promote');
+    expect(promotedState.pums.some((p) => p.id === 'pum_quynh')).toBe(false);
+    const umTraPromoted = promotedState.ums.find((u) => u.id === 'um_tra')!;
+    for (const tvvId of state.pums.find((p) => p.id === 'pum_quynh')!.tvvIds) {
+      expect(umTraPromoted.directTvvIds).toContain(tvvId);
     }
     const evalPromoted = evaluateSystem(promotedState);
-    expect(Number.isNaN(evalPromoted.umMap['um_duc'].netIncome)).toBe(false);
+    expect(Number.isNaN(evalPromoted.umMap['um_tra'].netIncome)).toBe(false);
     expect(Number.isNaN(evalPromoted.bmResult.netIncome)).toBe(false);
 
-    // 3. Xóa PUM Ngọc theo phương án (b) detach: chuyển TVV về trạng thái "Chưa gắn quản lý"
-    const detachedState = deleteManagerFromState(state, 'PUM', 'pum_ngoc', 'detach');
-    const sampleOrphanTvvId = state.pums.find((p) => p.id === 'pum_ngoc')!.tvvIds[0];
+    // 3. Xóa PUM Quỳnh theo phương án (b) detach: chuyển TVV về trạng thái "Chưa gắn quản lý"
+    const detachedState = deleteManagerFromState(state, 'PUM', 'pum_quynh', 'detach');
+    const sampleOrphanTvvId = state.pums.find((p) => p.id === 'pum_quynh')!.tvvIds[0];
     const orphanChain = resolveTvvManagerChain(detachedState, sampleOrphanTvvId);
     expect(orphanChain.isOrphan).toBe(true);
     expect(orphanChain.groupLabel).toBe('Chưa gắn quản lý');
@@ -312,8 +312,8 @@ describe('Module 4: Hệ thống Nhắc nhở nổi bật "Số phí còn thiế
     expect(prod50?.gap).toBe(15_000_000);
 
     // Kiểm tra nhắc nhở cho PUM, UM, BM và toàn Ban
-    const pumReminders = buildPumMilestones(ev.pumMap['pum_ngoc']);
-    const umReminders = buildUmMilestones(ev.umMap['um_duc'], customState.memos, customState.settings);
+    const pumReminders = buildPumMilestones(ev.pumMap['pum_quynh']);
+    const umReminders = buildUmMilestones(ev.umMap['um_tra'], customState.memos, customState.settings);
     const bmReminders = buildBmMilestones(ev.bmResult, customState.memos, customState.settings);
     const allReminders = buildAllMilestones(customState, ev);
 

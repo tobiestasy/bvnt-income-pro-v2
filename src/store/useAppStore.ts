@@ -41,7 +41,8 @@ import {
 import {
   applyTvvRosterToState,
   parseTvvRosterExcelFile,
-  syncCanonicalBanBinh33ToState,
+  syncCanonicalBanBinh36ToState,
+  TvvRosterRow,
   TvvRosterSyncResult,
 } from '../utils/tvvRosterParser';
 import { formatMonthYearVN, generateId, getPeriodKey } from '../utils/format';
@@ -81,7 +82,7 @@ function loadInitialState(): SystemState {
             localStorage.setItem(STORAGE_VERSION_KEY, String(DATA_VERSION));
             localStorage.setItem(STORAGE_KEY, JSON.stringify(migrated));
           }
-          return syncCanonicalBanBinh33ToState(migrated);
+          return syncCanonicalBanBinh36ToState(migrated);
         }
       }
       localStorage.setItem(STORAGE_VERSION_KEY, String(DATA_VERSION));
@@ -149,6 +150,7 @@ interface AppStoreState {
   closeDepositPeriod: (tvvId?: string) => void;
   confirmImportReport: (preview: BvntImportPreview) => void;
   importTvvRosterExcel: (file: File) => Promise<TvvRosterSyncResult>;
+  applyParsedTvvRoster: (rows: TvvRosterRow[], customMessage?: string) => TvvRosterSyncResult;
   transitionNextMonth: () => void;
   clearImportedHistory: (targetPeriod?: string) => void;
   applyQuickForecast: (nextState: SystemState) => void;
@@ -448,7 +450,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     get().showToast(
       targetPeriod
         ? `Đã xóa lịch sử BC02 & BK07 của kỳ ${targetPeriod}.`
-        : 'Đã xóa sạch toàn bộ dữ liệu BC02 / BK07 và đặt lại ký quỹ về 0 đ (giữ nguyên 33 nhân sự & Memo).'
+        : 'Đã xóa sạch toàn bộ dữ liệu BC02 / BK07 và đặt lại ký quỹ về 0 đ (giữ nguyên 36 nhân sự & Memo).'
     );
   },
 
@@ -468,12 +470,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     persistState(sample);
     set({ whatIfState: null, liveState: sample });
     get().showToast(
-      'Đã nạp dữ liệu mẫu Ban Nguyễn Văn Bình (33 thành viên) — Tháng 11/2026 & trọn bộ Memo T11/Q4!'
+      'Đã nạp dữ liệu mẫu Ban Nguyễn Văn Bình (36 thành viên) — cập nhật 21/12/2026 & trọn bộ Memo!'
     );
   },
 
   importTvvRosterExcel: async (file) => {
     const rows = await parseTvvRosterExcelFile(file);
+    return get().applyParsedTvvRoster(rows);
+  },
+
+  applyParsedTvvRoster: (rows, customMessage) => {
     const current = get().whatIfState ?? get().liveState;
     const result = applyTvvRosterToState(current, rows);
     if (get().whatIfState !== null) {
@@ -482,7 +488,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       persistState(result.state);
       set({ liveState: result.state });
     }
-    get().showToast(result.message);
+    get().showToast(customMessage || result.message);
     return result;
   },
 

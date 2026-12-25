@@ -281,7 +281,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 className="btn-gold text-xs"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                Nạp mẫu Ban Nguyễn Văn Bình (20 thành viên)
+                Nạp mẫu Ban Nguyễn Văn Bình (36 thành viên)
               </button>
             </div>
           </div>
