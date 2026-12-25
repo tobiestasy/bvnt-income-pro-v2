@@ -27,6 +27,7 @@ import { BmTab } from './components/tabs/BmTab';
 import { MemoTab } from './components/tabs/MemoTab';
 import { StructureTab } from './components/tabs/StructureTab';
 import { ReconciliationTab } from './components/tabs/ReconciliationTab';
+import { VoiceAssistantWidget } from './components/voice/VoiceAssistantWidget';
 import { SystemState } from './types/bvnt';
 
 export const App: React.FC = () => {
@@ -431,6 +432,9 @@ export const App: React.FC = () => {
         onLoadSample={loadSampleBanBinh}
       />
 
+      {/* Trợ lý Giọng nói 2 chiều nổi ở góc dưới bên phải */}
+      <VoiceAssistantWidget state={activeState} onOpenSettings={() => setSettingsOpen(true)} />
+
       {/* Toast thông báo */}
       <AnimatePresence>
         {toast && (
@@ -439,7 +443,7 @@ export const App: React.FC = () => {
             animate={{ opacity: 1, y: 0 }}
             exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 16 }}
             transition={{ duration: 0.2 }}
-            className="no-print pointer-events-none fixed bottom-5 right-5 z-50 max-w-md rounded-2xl bg-[#0B1B3B] border border-[#E5B44B] px-4 py-3 text-xs font-semibold text-white shadow-elevated"
+            className="no-print pointer-events-none fixed bottom-24 right-5 z-50 max-w-md rounded-2xl bg-[#0B1B3B] border border-[#E5B44B] px-4 py-3 text-xs font-semibold text-white shadow-elevated"
           >
             {toast}
           </motion.div>

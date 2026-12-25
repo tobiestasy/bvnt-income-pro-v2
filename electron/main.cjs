@@ -259,6 +259,16 @@ function configureDownloadHandler() {
   });
 }
 
+function configureMediaPermissions() {
+  const allowedPermissions = new Set(['media', 'audioCapture', 'microphone']);
+  session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
+    return allowedPermissions.has(permission);
+  });
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(allowedPermissions.has(permission));
+  });
+}
+
 function createMainWindow() {
   const savedState = loadWindowState();
   const iconPath = resolveWindowIcon();
@@ -433,6 +443,7 @@ if (!gotSingleInstanceLock) {
     }
 
     configureDownloadHandler();
+    configureMediaPermissions();
     Menu.setApplicationMenu(null);
     createMainWindow();
 

@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Database,
   Download,
@@ -6,8 +6,17 @@ import {
   RotateCcw,
   Settings,
   Upload,
+  Volume2,
   X,
 } from 'lucide-react';
+import {
+  getVietnameseVoices,
+  loadVoicePrefs,
+  saveVoicePrefs,
+  VOICE_RATES,
+  VoicePrefs,
+  VoiceRateOption,
+} from '../../hooks/useVoiceAssistant';
 import { AppSettings } from '../../types/bvnt';
 
 interface SettingsModalProps {
@@ -30,6 +39,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onLoadSample,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [voicePrefs, setVoicePrefs] = useState<VoicePrefs>(() => loadVoicePrefs());
+  const [viVoices, setViVoices] = useState<SpeechSynthesisVoice[]>(() => getVietnameseVoices());
+
+  useEffect(() => {
+    if (!open) return;
+    setVoicePrefs(loadVoicePrefs());
+    setViVoices(getVietnameseVoices());
+  }, [open]);
+
+  const updateVoicePrefs = (patch: Partial<VoicePrefs>) => {
+    setVoicePrefs((prev) => {
+      const next = { ...prev, ...patch };
+      saveVoicePrefs(next);
+      return next;
+    });
+  };
 
   if (!open) return null;
 
@@ -119,17 +144,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Cấu hình Gemini API Key */}
+          {/* Cấu hình Trợ lý Giọng nói & Gemini API Key */}
           <div className="space-y-3 border-t border-slate-200 pt-4">
             <div className="flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-[#0072CE]" />
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                2. Gemini AI tự động đọc File Memo (PDF / Ảnh / PPTX / Excel)
+                2. Trợ lý Giọng nói &amp; Gemini API Key
               </h4>
             </div>
             <p className="text-xs text-slate-500">
-              API Key chỉ lưu cục bộ trên trình duyệt (localStorage) của bạn. Nếu để trống, tính năng
-              tạo/sửa quy tắc Memo vẫn hoạt động <strong>100% offline</strong>.
+              API Key chỉ lưu cục bộ trên máy (localStorage), dùng chung cho Trợ lý Giọng nói và
+              tự động đọc file Memo. Nếu để trống, các câu hỏi tra cứu &amp; giả lập vẫn chạy{' '}
+              <strong>100% offline</strong>.
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2">
@@ -155,6 +181,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <option value="gemini-2.0-flash">gemini-2.0-flash</option>
                   <option value="gemini-1.5-pro">gemini-1.5-pro</option>
                 </select>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-[#0B1B3B]">
+                <Volume2 className="w-3.5 h-3.5 text-[#D4A438]" />
+                <span>Tùy chọn phản hồi giọng nói Tiếng Việt (TTS)</span>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="rounded border-slate-300 text-[#0072CE] focus:ring-[#0072CE]"
+                  checked={voicePrefs.autoSpeak}
+                  onChange={(e) => updateVoicePrefs({ autoSpeak: e.target.checked })}
+                />
+                <span>Tự động đọc câu trả lời bằng giọng Tiếng Việt</span>
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Tốc độ đọc
+                  </label>
+                  <select
+                    className="input-bvnt text-xs"
+                    value={voicePrefs.rate}
+                    onChange={(e) =>
+                      updateVoicePrefs({ rate: Number(e.target.value) as VoiceRateOption })
+                    }
+                  >
+                    {VOICE_RATES.map((r) => (
+                      <option key={r} value={r}>
+                        {r}x {r === 1.0 ? '(Chuẩn)' : r < 1.0 ? '(Chậm rãi)' : '(Nhanh)'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Giọng đọc Tiếng Việt
+                  </label>
+                  <select
+                    className="input-bvnt text-xs"
+                    value={voicePrefs.voiceURI}
+                    onChange={(e) => updateVoicePrefs({ voiceURI: e.target.value })}
+                  >
+                    <option value="">Tự động chọn giọng vi-VN tốt nhất</option>
+                    {viVoices.map((v) => (
+                      <option key={v.voiceURI} value={v.voiceURI}>
+                        {v.name} ({v.lang})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             </div>
           </div>
